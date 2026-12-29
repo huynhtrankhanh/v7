@@ -629,10 +629,10 @@ export function mountTouchKeyboard(
     }
   }
 
-  const REPEAT_INITIAL_DELAY_MS = 380;
-  const REPEAT_INTERVAL_MS = 75;
-  const REPEAT_FAST_INTERVAL_MS = 45;
-  const REPEAT_ACCEL_AFTER = 8;
+  // Match Gboard backspace repeat behavior: ~400ms hold delay, ~55ms repeat interval,
+  // enabled strictly on Backspace/Delete/Undo keys (never Space or nav keys).
+  const REPEAT_INITIAL_DELAY_MS = 400;
+  const REPEAT_INTERVAL_MS = 55;
 
   // Bind immediate touch response on pointerdown (no synthetic click loss on
   // fast/drifting mobile taps) while remaining clickable in desktop/E2E tests.
@@ -662,11 +662,7 @@ export function mountTouchKeyboard(
 
     const scheduleRepeat = () => {
       const delay =
-        repeatCount === 0
-          ? REPEAT_INITIAL_DELAY_MS
-          : repeatCount < REPEAT_ACCEL_AFTER
-            ? REPEAT_INTERVAL_MS
-            : REPEAT_FAST_INTERVAL_MS;
+        repeatCount === 0 ? REPEAT_INITIAL_DELAY_MS : REPEAT_INTERVAL_MS;
       repeatTimer = window.setTimeout(() => {
         repeatTimer = null;
         if (activePointerId === null || (el as HTMLButtonElement).disabled) {
@@ -1621,16 +1617,7 @@ export function mountTouchKeyboard(
         b.type = "button";
         b.className = "touch-emily-tile";
         b.textContent = cmd.label;
-        const repeatableNav = [
-          "↑",
-          "←",
-          "→",
-          "↓",
-          "PgUp",
-          "PgDn",
-          "Bksp",
-          "Del",
-        ].includes(cmd.label);
+        const isDeleteKey = cmd.label === "Bksp" || cmd.label === "Del";
         bindFastTap(
           b,
           (isRepeat) => {
@@ -1644,7 +1631,7 @@ export function mountTouchKeyboard(
               capsLock,
             );
           },
-          { repeat: repeatableNav },
+          { repeat: isDeleteKey },
         );
         grid.appendChild(b);
       }
@@ -1886,11 +1873,7 @@ export function mountTouchKeyboard(
 
     const scheduleStarRepeat = () => {
       const delay =
-        starRepeatCount === 0
-          ? REPEAT_INITIAL_DELAY_MS
-          : starRepeatCount < REPEAT_ACCEL_AFTER
-            ? REPEAT_INTERVAL_MS
-            : REPEAT_FAST_INTERVAL_MS;
+        starRepeatCount === 0 ? REPEAT_INITIAL_DELAY_MS : REPEAT_INTERVAL_MS;
       starRepeatTimer = window.setTimeout(() => {
         starRepeatTimer = null;
         if (
@@ -2196,9 +2179,7 @@ export function mountTouchKeyboard(
       b.type = "button";
       b.className = `touch-q-key ${cls}`.trim();
       b.textContent = label;
-      bindFastTap(b, (isRepeat) => sendKey(k, isRepeat), {
-        repeat: !isTelex && k === " ",
-      });
+      bindFastTap(b, (isRepeat) => sendKey(k, isRepeat));
       bottom.appendChild(b);
     }
     wrap.appendChild(bottom);
