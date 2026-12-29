@@ -61,7 +61,9 @@ export interface TouchKeyboardCallbacks {
   onNormalText(text: string): void;
   onNormalBackspace(): void;
   onClipboard(slot: number, copy: boolean): void;
-  onOpenPloverCommand(command: "lookup" | "add_translation" | "configure"): void;
+  onOpenPloverCommand(
+    command: "lookup" | "add_translation" | "configure",
+  ): void;
   onCollapseToHardware(): void;
   onLayoutChanged(): void;
   onShowMessage(text: string): void;
@@ -71,33 +73,34 @@ export interface TouchKeyboardCallbacks {
 // ---------------------------------------------------------------------------
 // Canonical Stroke Encoders (tested against syllableStroke & emilySymbols)
 // ---------------------------------------------------------------------------
-const ONSET_TO_STENO: Record<string, { onset: string; forceGlide?: boolean }> = {
-  "0": { onset: "" },
-  b: { onset: "PW" },
-  k: { onset: "K" },
-  w: { onset: "K", forceGlide: true },
-  ch: { onset: "KH" },
-  d: { onset: "KWR" },
-  dd: { onset: "TK" },
-  ph: { onset: "TP" },
-  g: { onset: "TKPW" },
-  h: { onset: "H" },
-  z: { onset: "KWH" },
-  kh: { onset: "KHR" },
-  l: { onset: "HR" },
-  m: { onset: "PH" },
-  n: { onset: "TPH" },
-  nh: { onset: "TPR" },
-  ng: { onset: "TPW" },
-  p: { onset: "P" },
-  r: { onset: "R" },
-  s: { onset: "KP" },
-  t: { onset: "T" },
-  th: { onset: "TH" },
-  tr: { onset: "TR" },
-  v: { onset: "W" },
-  x: { onset: "WR" },
-};
+const ONSET_TO_STENO: Record<string, { onset: string; forceGlide?: boolean }> =
+  {
+    "0": { onset: "" },
+    b: { onset: "PW" },
+    k: { onset: "K" },
+    w: { onset: "K", forceGlide: true },
+    ch: { onset: "KH" },
+    d: { onset: "KWR" },
+    dd: { onset: "TK" },
+    ph: { onset: "TP" },
+    g: { onset: "TKPW" },
+    h: { onset: "H" },
+    z: { onset: "KWH" },
+    kh: { onset: "KHR" },
+    l: { onset: "HR" },
+    m: { onset: "PH" },
+    n: { onset: "TPH" },
+    nh: { onset: "TPR" },
+    ng: { onset: "TPW" },
+    p: { onset: "P" },
+    r: { onset: "R" },
+    s: { onset: "KP" },
+    t: { onset: "T" },
+    th: { onset: "TH" },
+    tr: { onset: "TR" },
+    v: { onset: "W" },
+    x: { onset: "WR" },
+  };
 
 const VOWEL_TO_STENO: Record<string, string> = {
   a: "A",
@@ -155,10 +158,7 @@ export function buildSingleSyllableStroke(options: {
   const tone = options.tone ?? 0;
   const toneSteno = TONE_TO_STENO[tone];
   if (toneSteno === undefined) return null;
-  if (
-    (tone === 6 || tone === 7) &&
-    !["m", "n", "ng", "nh"].includes(coda)
-  ) {
+  if ((tone === 6 || tone === 7) && !["m", "n", "ng", "nh"].includes(coda)) {
     return null;
   }
   const cap = options.capitalize ? "#" : "";
@@ -286,7 +286,10 @@ const TONE_STRIP_ITEMS: { t: number; label: string; stopOnly?: boolean }[] = [
   { t: 7, label: ".▪", stopOnly: true },
 ];
 
-const EMILY_TILES: { pattern: string; variants: [string, string, string, string] }[] = [
+const EMILY_TILES: {
+  pattern: string;
+  variants: [string, string, string, string];
+}[] = [
   { pattern: "FR", variants: ["!", "¬", "↦", "¡"] },
   { pattern: "FP", variants: ['"', "“", "”", "„"] },
   { pattern: "FRLG", variants: ["#", "©", "®", "™"] },
@@ -316,7 +319,11 @@ const EMILY_TILES: { pattern: string; variants: [string, string, string, string]
   { pattern: "FPBL", variants: ["↑", "←", "→", "↓"] },
 ];
 
-const EMILY_NAV_TILES: { label: string; pattern: string; variant: 0 | 1 | 2 | 3 }[] = [
+const EMILY_NAV_TILES: {
+  label: string;
+  pattern: string;
+  variant: 0 | 1 | 2 | 3;
+}[] = [
   { label: "↑", pattern: "RPBG", variant: 0 },
   { label: "←", pattern: "RPBG", variant: 1 },
   { label: "→", pattern: "RPBG", variant: 2 },
@@ -335,7 +342,12 @@ const EMILY_NAV_TILES: { label: string; pattern: string; variant: 0 | 1 | 2 | 3 
   { label: "🔇", pattern: "FRB", variant: 0 },
 ];
 
-const STENO_BANK: { key: string; label: string; tall?: boolean; star?: boolean }[] = [
+const STENO_BANK: {
+  key: string;
+  label: string;
+  tall?: boolean;
+  star?: boolean;
+}[] = [
   { key: "S-", label: "S", tall: true },
   { key: "T-", label: "T" },
   { key: "P-", label: "P" },
@@ -579,13 +591,7 @@ export function mountTouchKeyboard(
   }
 
   function activeMajorMode():
-    | "raw"
-    | "telex"
-    | "normal"
-    | "plover"
-    | "v7"
-    | "single"
-    | "emily" {
+    "raw" | "telex" | "normal" | "plover" | "v7" | "single" | "emily" {
     if (view.rawOutlineMode) return "raw";
     if (view.telexMode) return "telex";
     if (!view.stenoMode) return "normal";
@@ -759,7 +765,8 @@ export function mountTouchKeyboard(
       commitBtn.type = "button";
       commitBtn.className = "touch-tool-chip";
       commitBtn.textContent = "✓";
-      commitBtn.title = "Finalize PREEDIT ([) · Long-press: Finalize + Space (')";
+      commitBtn.title =
+        "Finalize PREEDIT ([) · Long-press: Finalize + Space (')";
       let commitLp: number | null = null;
       let committedLp = false;
       commitBtn.addEventListener("pointerdown", () => {
@@ -788,7 +795,10 @@ export function mountTouchKeyboard(
       hwBtn.type = "button";
       hwBtn.className = "touch-tool-chip touch-hw-collapse";
       hwBtn.textContent = "HW";
-      hwBtn.setAttribute("aria-label", "Switch back to hardware keyboard companion");
+      hwBtn.setAttribute(
+        "aria-label",
+        "Switch back to hardware keyboard companion",
+      );
       hwBtn.addEventListener("click", () => {
         drawer = "none";
         callbacks.onCollapseToHardware();
@@ -1040,8 +1050,7 @@ export function mountTouchKeyboard(
     for (const c of CODA_BAR_ITEMS) {
       const b = document.createElement("button");
       b.type = "button";
-      const active =
-        c.id === "glide" ? syl1.onGlide : syl1.coda === c.id;
+      const active = c.id === "glide" ? syl1.onGlide : syl1.coda === c.id;
       b.className = `touch-coda-key${active ? " active" : ""}`;
       b.textContent = c.label;
       b.addEventListener("click", () => {
@@ -1072,10 +1081,14 @@ export function mountTouchKeyboard(
       pad.className = `touch-pad touch-vowel-pad${active ? " armed" : ""}`;
       const hints = document.createElement("div");
       hints.className = "touch-pad-hints";
-      if (v.syl1.N) hints.innerHTML += `<span class="hint-n">↑${v.syl1.N}</span>`;
-      if (v.syl1.W) hints.innerHTML += `<span class="hint-w">←${v.syl1.W}</span>`;
-      if (v.syl1.E) hints.innerHTML += `<span class="hint-e">${v.syl1.E}→</span>`;
-      if (v.syl1.S) hints.innerHTML += `<span class="hint-s">↓${v.syl1.S}</span>`;
+      if (v.syl1.N)
+        hints.innerHTML += `<span class="hint-n">↑${v.syl1.N}</span>`;
+      if (v.syl1.W)
+        hints.innerHTML += `<span class="hint-w">←${v.syl1.W}</span>`;
+      if (v.syl1.E)
+        hints.innerHTML += `<span class="hint-e">${v.syl1.E}→</span>`;
+      if (v.syl1.S)
+        hints.innerHTML += `<span class="hint-s">↓${v.syl1.S}</span>`;
       const main = document.createElement("span");
       main.className = "touch-pad-main";
       main.textContent = v.label;
@@ -1191,10 +1204,16 @@ export function mountTouchKeyboard(
     };
     macros.append(
       mkMacro("␣−", () =>
-        callbacks.onChord(buildEmilyStroke({ pattern: "", variant: 1 }), capsLock),
+        callbacks.onChord(
+          buildEmilyStroke({ pattern: "", variant: 1 }),
+          capsLock,
+        ),
       ),
       mkMacro("␣+", () =>
-        callbacks.onChord(buildEmilyStroke({ pattern: "", variant: 2 }), capsLock),
+        callbacks.onChord(
+          buildEmilyStroke({ pattern: "", variant: 2 }),
+          capsLock,
+        ),
       ),
       mkMacro("Aa", () => {
         callbacks.onChord("WHR", capsLock);
@@ -1526,8 +1545,7 @@ export function mountTouchKeyboard(
         callbacks.onEnter();
         return;
       }
-      const ch =
-        qwertyShift && /^[a-z]$/.test(key) ? key.toUpperCase() : key;
+      const ch = qwertyShift && /^[a-z]$/.test(key) ? key.toUpperCase() : key;
       if (qwertyShift) {
         qwertyShift = false;
         render();
@@ -1545,8 +1563,7 @@ export function mountTouchKeyboard(
         b.type = "button";
         const wide = k === "⇧" || k === "⌫" || k === "ABC";
         b.className = `touch-q-key${wide ? " wide" : ""}${k === "⇧" && qwertyShift ? " active" : ""}`;
-        b.textContent =
-          qwertyShift && /^[a-z]$/.test(k) ? k.toUpperCase() : k;
+        b.textContent = qwertyShift && /^[a-z]$/.test(k) ? k.toUpperCase() : k;
         if (isTelex && !qwertySymbols && TELEX_SUBS[k]) {
           const sub = document.createElement("span");
           sub.className = "touch-q-sub";
@@ -1617,7 +1634,9 @@ export function mountTouchKeyboard(
         copyB.type = "button";
         copyB.className = "touch-mini-btn";
         copyB.textContent = "Copy";
-        copyB.addEventListener("click", () => callbacks.onClipboard(slot, true));
+        copyB.addEventListener("click", () =>
+          callbacks.onClipboard(slot, true),
+        );
         const pasteB = document.createElement("button");
         pasteB.type = "button";
         pasteB.className = "touch-mini-btn";

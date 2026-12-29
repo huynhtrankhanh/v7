@@ -1137,7 +1137,8 @@ export function createImeEngine(
     piecemealCursorIndex = null;
     saveState();
     const uppercase = keyboardCapsLockActive;
-    const initialCap = !uppercase && (capitalize || state.pendingCapitalization);
+    const initialCap =
+      !uppercase && (capitalize || state.pendingCapitalization);
     state.pendingCapitalization = false;
     buffer.appendIsland(
       createIsland("v7", code, {

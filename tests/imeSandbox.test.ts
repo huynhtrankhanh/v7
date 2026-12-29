@@ -663,7 +663,9 @@ test("touch commands support single-syllable V7, retroactive dictionary merge, p
   const v7Islands = body.islands.filter(
     (island: { kind: string }) => island.kind === "v7",
   );
-  expect(v7Islands).toEqual([{ kind: "v7", code: "ho0na0", mode: "dictionary" }]);
+  expect(v7Islands).toEqual([
+    { kind: "v7", code: "ho0na0", mode: "dictionary" },
+  ]);
   packet = await runtime.reply(infer.id, { candidates: [["Hôm nay"]] });
   expect(packet.snapshot.text).toBe("Hôm nay");
 

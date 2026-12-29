@@ -20,10 +20,7 @@ describe("touchKeyboard canonical stroke encoders", () => {
     [{ onsetCode: "m", vowel: "a", coda: "j", tone: 0 }, "mai"],
     [{ onsetCode: "0", vowel: "iê/ia", coda: "n", tone: 1 }, "yến"],
     [{ onsetCode: "dd", vowel: "e", coda: "m", tone: 7 }, "đẹp"],
-    [
-      { onsetCode: "t", vowel: "a", coda: "", tone: 0, capitalize: true },
-      "Ta",
-    ],
+    [{ onsetCode: "t", vowel: "a", coda: "", tone: 0, capitalize: true }, "Ta"],
   ])("buildSingleSyllableStroke(%o) -> %s", (input, expected) => {
     const stroke = buildSingleSyllableStroke(input);
     expect(stroke).not.toBeNull();
@@ -34,13 +31,28 @@ describe("touchKeyboard canonical stroke encoders", () => {
 
   test("buildSingleSyllableStroke rejects stop tones without compatible coda", () => {
     expect(
-      buildSingleSyllableStroke({ onsetCode: "m", vowel: "a", coda: "", tone: 6 }),
+      buildSingleSyllableStroke({
+        onsetCode: "m",
+        vowel: "a",
+        coda: "",
+        tone: 6,
+      }),
     ).toBeNull();
     expect(
-      buildSingleSyllableStroke({ onsetCode: "m", vowel: "a", coda: "j", tone: 7 }),
+      buildSingleSyllableStroke({
+        onsetCode: "m",
+        vowel: "a",
+        coda: "j",
+        tone: 7,
+      }),
     ).toBeNull();
     expect(
-      buildSingleSyllableStroke({ onsetCode: "m", vowel: "a", coda: "w", tone: 6 }),
+      buildSingleSyllableStroke({
+        onsetCode: "m",
+        vowel: "a",
+        coda: "w",
+        tone: 6,
+      }),
     ).toBeNull();
   });
 

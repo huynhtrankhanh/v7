@@ -233,53 +233,56 @@ async function runSeed(browser, url, bundle, seed, steps) {
     }
   });
 
-  await page.evaluateOnNewDocument((initial) => {
-    window.__native = initial;
-    window.AndroidIme = {
-      isSandboxInputEnabled: () => true,
-      getInputSnapshot: () => JSON.stringify(window.__native.snapshot),
-      getPloverSuggestion: () => "null",
-      isPloverEnabled: () => Boolean(window.__native.ploverEnabled),
-      getDisplayRevision: () => window.__native.revision,
-      submitInputCommand: (json) => void window.__fuzzDispatch(json),
-      getClipboardSlots: () => JSON.stringify(window.__native.slots),
-      setClipboardSlot: () => true,
-      migrateClipboardSlots: () => false,
-      showClipboardMessage: () => {},
-      hasPloverConfiguration: () => true,
-      isPloverPaused: () => window.__native.ploverPaused,
-      getInferenceModelState: () => window.__native.modelState,
-      getInferenceModelError: () => window.__native.modelError,
-      isStenoModeEnabled: () => window.__native.steno,
-      isTelexModeEnabled: () => window.__native.telex,
-      isTelexReady: () => window.__native.telexReady,
-      getInputGeneration: () => window.__native.epoch,
-      isRawOutlineMode: () => window.__native.rawOutline,
-      isPlainTextMode: () => false,
-      isHardwareKeyboardConnected: () => window.__native.hwConnected,
-      isTouchUiVisible: () => window.__native.touchVisible,
-      setTouchUiVisible: (v) => void window.__fuzzBridge("setTouch", v),
-      setInputMode: (m, ep) => void window.__fuzzBridge("setMode", m, ep),
-      finishPreedit: (_s, ep) => void window.__fuzzBridge("epochGuarded", ep),
-      sendTouchEnter: (ep) => void window.__fuzzBridge("epochGuarded", ep),
-      sendTouchTelexKey: (_k, ep) =>
-        void window.__fuzzBridge("epochGuarded", ep),
-      sendTouchTelexBackspace: (ep) =>
-        void window.__fuzzBridge("epochGuarded", ep),
-      sendTouchTelexRawEscape: (ep) =>
-        void window.__fuzzBridge("epochGuarded", ep),
-      getTelexRawText: () => "",
-      sendTouchNormalText: (_t, ep) =>
-        void window.__fuzzBridge("epochGuarded", ep),
-      sendTouchNormalBackspace: (ep) =>
-        void window.__fuzzBridge("epochGuarded", ep),
-      openPloverCommand: () => {},
-      performTouchHaptic: () => {},
-      setKeyboardHeight: () => {},
-      requestPlover: () => {},
-      changeInputMethod: () => {},
-    };
-  }, { ...native, touchVisible: touchVisible() });
+  await page.evaluateOnNewDocument(
+    (initial) => {
+      window.__native = initial;
+      window.AndroidIme = {
+        isSandboxInputEnabled: () => true,
+        getInputSnapshot: () => JSON.stringify(window.__native.snapshot),
+        getPloverSuggestion: () => "null",
+        isPloverEnabled: () => Boolean(window.__native.ploverEnabled),
+        getDisplayRevision: () => window.__native.revision,
+        submitInputCommand: (json) => void window.__fuzzDispatch(json),
+        getClipboardSlots: () => JSON.stringify(window.__native.slots),
+        setClipboardSlot: () => true,
+        migrateClipboardSlots: () => false,
+        showClipboardMessage: () => {},
+        hasPloverConfiguration: () => true,
+        isPloverPaused: () => window.__native.ploverPaused,
+        getInferenceModelState: () => window.__native.modelState,
+        getInferenceModelError: () => window.__native.modelError,
+        isStenoModeEnabled: () => window.__native.steno,
+        isTelexModeEnabled: () => window.__native.telex,
+        isTelexReady: () => window.__native.telexReady,
+        getInputGeneration: () => window.__native.epoch,
+        isRawOutlineMode: () => window.__native.rawOutline,
+        isPlainTextMode: () => false,
+        isHardwareKeyboardConnected: () => window.__native.hwConnected,
+        isTouchUiVisible: () => window.__native.touchVisible,
+        setTouchUiVisible: (v) => void window.__fuzzBridge("setTouch", v),
+        setInputMode: (m, ep) => void window.__fuzzBridge("setMode", m, ep),
+        finishPreedit: (_s, ep) => void window.__fuzzBridge("epochGuarded", ep),
+        sendTouchEnter: (ep) => void window.__fuzzBridge("epochGuarded", ep),
+        sendTouchTelexKey: (_k, ep) =>
+          void window.__fuzzBridge("epochGuarded", ep),
+        sendTouchTelexBackspace: (ep) =>
+          void window.__fuzzBridge("epochGuarded", ep),
+        sendTouchTelexRawEscape: (ep) =>
+          void window.__fuzzBridge("epochGuarded", ep),
+        getTelexRawText: () => "",
+        sendTouchNormalText: (_t, ep) =>
+          void window.__fuzzBridge("epochGuarded", ep),
+        sendTouchNormalBackspace: (ep) =>
+          void window.__fuzzBridge("epochGuarded", ep),
+        openPloverCommand: () => {},
+        performTouchHaptic: () => {},
+        setKeyboardHeight: () => {},
+        requestPlover: () => {},
+        changeInputMethod: () => {},
+      };
+    },
+    { ...native, touchVisible: touchVisible() },
+  );
 
   try {
     await page.goto(`${url}/ime.html`, { waitUntil: "networkidle0" });
@@ -318,13 +321,10 @@ async function runSeed(browser, url, bundle, seed, steps) {
         if (staleSnapshots.length > 0) {
           const old = staleSnapshots[nextInt(staleSnapshots.length)];
           if (old.rev < native.revision) {
-            await page.evaluate(
-              (o) => {
-                window.handleAndroidTouchUiChanged(!o.hw, !o.touch, o.rev);
-                window.handleAndroidInputSnapshot(o.snap, o.rev);
-              },
-              old,
-            );
+            await page.evaluate((o) => {
+              window.handleAndroidTouchUiChanged(!o.hw, !o.touch, o.rev);
+              window.handleAndroidInputSnapshot(o.snap, o.rev);
+            }, old);
           }
         }
       } else if (op === 3) {
@@ -366,7 +366,12 @@ async function runSeed(browser, url, bundle, seed, steps) {
         }
       } else if (op === 4) {
         // V7 compositional or dictionary touch command
-        if (native.steno && !native.telex && !native.rawOutline && !native.ploverEnabled) {
+        if (
+          native.steno &&
+          !native.telex &&
+          !native.rawOutline &&
+          !native.ploverEnabled
+        ) {
           const codes = ["ho0", "na0", "tro2", "dde7", "ba5"];
           const code = codes[nextInt(codes.length)];
           const pkt = JSON.parse(
@@ -381,7 +386,12 @@ async function runSeed(browser, url, bundle, seed, steps) {
         }
       } else if (op === 5) {
         // Retroactive dictionary pair merge
-        if (native.steno && !native.telex && !native.rawOutline && !native.ploverEnabled) {
+        if (
+          native.steno &&
+          !native.telex &&
+          !native.rawOutline &&
+          !native.ploverEnabled
+        ) {
           const pkt = JSON.parse(
             await isolate.dispatch({
               type: "convertLastTwoToDictionary",
@@ -422,7 +432,9 @@ async function runSeed(browser, url, bundle, seed, steps) {
           await processPacket(pkt, page);
           if (rand() < 0.25) {
             // Hostile duplicate reply
-            const dup = JSON.parse(await isolate.reply(item.id, item.value, ""));
+            const dup = JSON.parse(
+              await isolate.reply(item.id, item.value, ""),
+            );
             await processPacket(dup, page);
           }
         }
@@ -518,7 +530,8 @@ async function runSeed(browser, url, bundle, seed, steps) {
       `Seed ${seed}: telex mismatch dom=${dom.telexClass}`,
     );
     assert(
-      dom.normalClass === (!native.steno && !native.telex && !native.rawOutline),
+      dom.normalClass ===
+        (!native.steno && !native.telex && !native.rawOutline),
       `Seed ${seed}: normal mismatch dom=${dom.normalClass}`,
     );
   } finally {
