@@ -518,6 +518,11 @@ export function mountTouchKeyboard(
   let pendingRender = false;
   let lastRenderedMode: string | null = null;
   let lastRenderedStructureKey: string | null = null;
+  // Container-wide click suppression window: prevents Android WebView's
+  // delayed synthetic `click` after `pointerup` from hitting a newly rendered
+  // replacement button at the same (x, y) (e.g. tapping ?123 -> immediate click
+  // hitting the new ABC button and toggling right back!).
+  let globalSuppressClicksUntilMs = 0;
 
   function structureKey(mode: string): string {
     return [
@@ -721,10 +726,6 @@ export function mountTouchKeyboard(
     onActivate: (isRepeat?: boolean) => void,
     options?: { repeat?: boolean },
   ) {
-    // Suppress delayed synthetic clicks from Android WebView across rapid
-    // double-taps (e.g. Telex aa->â, oo->ô, dd->đ) so click #1 cannot clear
-    // a boolean flag and let click #2 replay a third keystroke!
-    let suppressClicksUntilMs = 0;
     let activePointerId: number | null = null;
     let repeatTimer: number | null = null;
     let repeatCount = 0;
@@ -760,8 +761,8 @@ export function mountTouchKeyboard(
 
     const onWinEnd = (e: PointerEvent) => {
       if (e.pointerId !== activePointerId) return;
-      suppressClicksUntilMs = Math.max(
-        suppressClicksUntilMs,
+      globalSuppressClicksUntilMs = Math.max(
+        globalSuppressClicksUntilMs,
         performance.now() + 700,
       );
       stopRepeat();
@@ -772,7 +773,10 @@ export function mountTouchKeyboard(
     const startTap = (e: PointerEvent) => {
       if ((el as HTMLButtonElement).disabled) return;
       e.preventDefault();
-      suppressClicksUntilMs = performance.now() + 700;
+      globalSuppressClicksUntilMs = Math.max(
+        globalSuppressClicksUntilMs,
+        performance.now() + 700,
+      );
       if (activePointerId !== null) {
         activeTouchPointers.delete(activePointerId);
         stopRepeat();
@@ -799,7 +803,7 @@ export function mountTouchKeyboard(
       if (e.pointerId === activePointerId) onWinEnd(e);
     });
     el.addEventListener("click", (e) => {
-      if (performance.now() < suppressClicksUntilMs) {
+      if (performance.now() < globalSuppressClicksUntilMs) {
         e.preventDefault();
         return;
       }
@@ -1423,7 +1427,8 @@ export function mountTouchKeyboard(
     bottom.append(
       mkUtil("123/A", () => {
         drawer = drawer === "caps" ? "none" : "caps";
-        scheduleRender();
+        activeTouchPointers.clear();
+        render();
       }),
       mkUtil(",", () => callbacks.onChord("KW-BG", capsLock)),
       mkUtil(".", () => callbacks.onChord("TP-PL", capsLock)),
@@ -2184,8 +2189,12 @@ export function mountTouchKeyboard(
         return;
       }
       if (key === "?123" || key === "ABC") {
+        // Switch symbol/alpha layer immediately on one tap (don't defer to
+        // pointerup); globalSuppressClicksUntilMs prevents delayed WebView
+        // clicks from hitting the replacement button at the same coordinates.
         qwertySymbols = !qwertySymbols;
-        scheduleRender();
+        activeTouchPointers.clear();
+        render();
         return;
       }
       if (key === "⌫") {

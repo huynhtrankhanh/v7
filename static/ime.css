@@ -1016,13 +1016,6 @@ body.touch-ui-active .piecemeal-token {
   height: 42px;
 }
 
-.touch-bottom-key.enter-key,
-.touch-q-key.enter-key {
-  background: var(--ime-accent);
-  border-color: var(--ime-accent);
-  color: var(--ime-accent-ink);
-}
-
 .touch-coda-bar {
   display: grid;
   gap: 3px;
@@ -1223,13 +1216,6 @@ body.touch-ui-active .piecemeal-token {
   margin-inline: 6px;
 }
 
-.touch-bottom-key.pressed,
-.touch-q-key.pressed {
-  background: #2e3927;
-  border-color: var(--ime-accent);
-  color: var(--ime-accent);
-}
-
 .touch-telex-extras {
   display: flex;
   gap: 4px;
@@ -1294,6 +1280,24 @@ body.touch-ui-active .piecemeal-token {
   background: var(--ime-accent);
   border-color: var(--ime-accent);
   color: var(--ime-accent-ink);
+}
+
+.touch-bottom-key.enter-key,
+.touch-q-key.enter-key,
+.touch-q-key.wide.enter-key {
+  background: var(--ime-accent);
+  border-color: var(--ime-accent);
+  color: var(--ime-accent-ink);
+  font-size: 16px;
+  font-weight: 800;
+}
+
+.touch-bottom-key.pressed,
+.touch-q-key.pressed,
+.touch-q-key.wide.pressed {
+  background: #2e3927;
+  border-color: var(--ime-accent);
+  color: var(--ime-accent);
 }
 
 .touch-q-sub {

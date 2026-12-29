@@ -890,6 +890,91 @@ async function run() {
       `Expected 2-level Shift sequence ["D","e","B","C","f"], got ${JSON.stringify(shiftSeq)}`,
     );
 
+    // Enter key visual contrast check: .touch-q-key.wide must NOT override .enter-key background!
+    const enterStyle = await page.evaluate(() => {
+      const enter = document.querySelector(".touch-q-key.enter-key");
+      const cs = getComputedStyle(enter);
+      return {
+        text: enter.textContent.trim(),
+        bg: cs.backgroundColor,
+        color: cs.color,
+      };
+    });
+    assert(
+      enterStyle.text === "↵" &&
+        enterStyle.bg === "rgb(201, 245, 111)" &&
+        enterStyle.color === "rgb(23, 33, 7)",
+      `Expected Enter key with visible '↵' on accent green, got ${JSON.stringify(enterStyle)}`,
+    );
+
+    // One-tap ?123 -> switches IMMEDIATELY on pointerdown and stays in ?123 even
+    // when Android WebView fires a delayed synthetic click at the exact same (x,y)
+    // onto the newly mounted ABC button!
+    const symState = await page.evaluate(() => {
+      const symBtn = [...document.querySelectorAll(".touch-q-key")].find(
+        (b) => b.textContent === "?123",
+      );
+      const r = symBtn.getBoundingClientRect();
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      symBtn.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerId: 70,
+          clientX: cx,
+          clientY: cy,
+        }),
+      );
+      const immediateHasDigit1 = Boolean(
+        document.querySelector('.touch-q-key[data-q-key="1"]'),
+      );
+      window.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          pointerId: 70,
+          clientX: cx,
+          clientY: cy,
+        }),
+      );
+      // Simulate Android WebView firing delayed synthetic click at (cx, cy) -> hits new ABC button!
+      const hitAtSamePt = document.elementFromPoint(cx, cy);
+      hitAtSamePt?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      const stayedInSymbols = Boolean(
+        document.querySelector('.touch-q-key[data-q-key="1"]'),
+      );
+      // Now a real one-tap on ABC switches back immediately to alpha!
+      const abcBtn = [...document.querySelectorAll(".touch-q-key")].find(
+        (b) => b.textContent === "ABC",
+      );
+      const ar = abcBtn.getBoundingClientRect();
+      abcBtn.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerId: 71,
+          clientX: ar.left + 5,
+          clientY: ar.top + 5,
+        }),
+      );
+      window.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          pointerId: 71,
+          clientX: ar.left + 5,
+          clientY: ar.top + 5,
+        }),
+      );
+      const returnedToAlpha = Boolean(
+        document.querySelector('.touch-q-key[data-q-key="q"]'),
+      );
+      return { immediateHasDigit1, stayedInSymbols, returnedToAlpha };
+    });
+    assert(
+      symState.immediateHasDigit1 &&
+        symState.stayedInSymbols &&
+        symState.returnedToAlpha,
+      `Expected instant one-tap ?123/ABC toggle immune to delayed click replay, got ${JSON.stringify(symState)}`,
+    );
+
     // Standard keyboard feature: hold Backspace (⌫) repeats delete and stops cleanly on lift!
     const bsBeforeHold = events.normalBackspaces;
     await page.evaluate(() => {
