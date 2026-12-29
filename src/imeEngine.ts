@@ -31,6 +31,7 @@ import {
 
 export interface ImeInputContext {
   epoch: number;
+  editorSessionId?: number;
   steno: boolean;
   telex: boolean;
   telexReady: boolean;

@@ -342,31 +342,58 @@ const EMILY_NAV_TILES: {
   { label: "🔇", pattern: "FRB", variant: 0 },
 ];
 
-const STENO_BANK: {
-  key: string;
-  label: string;
-  tall?: boolean;
-  star?: boolean;
-}[] = [
+const STENO_LEFT_BANK: { key: string; label: string; tall?: boolean }[] = [
   { key: "S-", label: "S", tall: true },
   { key: "T-", label: "T" },
   { key: "P-", label: "P" },
   { key: "H-", label: "H" },
-  { key: "*", label: "*", tall: true, star: true },
+  { key: "K-", label: "K" },
+  { key: "W-", label: "W" },
+  { key: "R-", label: "R" },
+];
+
+const STENO_RIGHT_BANK: { key: string; label: string }[] = [
   { key: "-F", label: "F" },
   { key: "-P", label: "P" },
   { key: "-L", label: "L" },
   { key: "-T", label: "T" },
   { key: "-D", label: "D" },
-  { key: "K-", label: "K" },
-  { key: "W-", label: "W" },
-  { key: "R-", label: "R" },
   { key: "-R", label: "R" },
   { key: "-B", label: "B" },
   { key: "-G", label: "G" },
   { key: "-S", label: "S" },
   { key: "-Z", label: "Z" },
 ];
+
+const STENO_LEFT_KEYS = new Set([
+  "#",
+  "S-",
+  "T-",
+  "K-",
+  "P-",
+  "W-",
+  "H-",
+  "R-",
+  "A",
+  "O",
+  "*",
+]);
+const STENO_RIGHT_KEYS = new Set([
+  "#",
+  "*",
+  "E",
+  "U",
+  "-F",
+  "-R",
+  "-P",
+  "-B",
+  "-L",
+  "-G",
+  "-T",
+  "-S",
+  "-D",
+  "-Z",
+]);
 
 const TELEX_SUBS: Record<string, string> = {
   s: "´",
@@ -468,21 +495,290 @@ export function mountTouchKeyboard(
   let emilyLocked = false;
   let stenoStickyMode = false;
   const stenoStickyKeys = new Set<string>();
-  const activeStenoPointers = new Map<number, Set<string>>();
+  const activeStenoPointers = new Map<
+    number,
+    {
+      keys: Set<string>;
+      bank: "left" | "right" | "both";
+      lastX: number;
+      lastY: number;
+    }
+  >();
   let activeGlideChord = new Set<string>();
   let qwertyShift = false;
+  let qwertyCapsLock = false;
+  let lastQwertyShiftTapMs = 0;
+  let lastNormalChar = "";
+  let lastNormalSpaceMs = 0;
   let qwertySymbols = false;
   let drawer: "none" | "clips" | "caps" = "none";
   let lastShiftTapMs = 0;
-  let activeTouchGestures = 0;
+  const activeTouchPointers = new Map<number, number>();
+  let touchPointerSeq = 0;
+  const activeGestureCleanups = new Set<() => void>();
+  const pointerStarters = new WeakMap<HTMLElement, (e: PointerEvent) => void>();
   let pendingRender = false;
   let lastRenderedMode: string | null = null;
 
+  function markTouchPointerDown(pointerId: number) {
+    activeTouchPointers.set(pointerId, ++touchPointerSeq);
+  }
+
+  function clearActiveGestureCleanups() {
+    for (const cleanup of activeGestureCleanups) cleanup();
+    activeGestureCleanups.clear();
+  }
+
+  const onWindowPointerEnd = (e: PointerEvent) => {
+    const id = e.pointerId;
+    const seq = activeTouchPointers.get(id);
+    if (seq === undefined) return;
+    // Macrotask (not microtask!) so Blink's per-listener microtask checkpoint
+    // cannot flush render() and detach active pad pointerup listeners mid-dispatch.
+    window.setTimeout(() => {
+      if (activeTouchPointers.get(id) === seq) {
+        activeTouchPointers.delete(id);
+        flushPendingRender();
+      }
+    }, 0);
+  };
+  const onWindowBlur = () => {
+    if (activeTouchPointers.size > 0 || activeGestureCleanups.size > 0) {
+      clearActiveGestureCleanups();
+      activeTouchPointers.clear();
+      activeStenoPointers.clear();
+      activeGlideChord = new Set();
+      hideHalo();
+      flushPendingRender();
+    }
+  };
+  window.addEventListener("pointerup", onWindowPointerEnd);
+  window.addEventListener("pointercancel", onWindowPointerEnd);
+  window.addEventListener("blur", onWindowBlur);
+
+  function syncInPlaceVisuals() {
+    // Update lightweight armed/status highlights in-place so dual-thumb
+    // typing NEVER destroys the DOM while the opposite thumb is still down.
+    const v7Status = container.querySelector<HTMLElement>("[data-v7-status]");
+    if (v7Status) {
+      const dictTag =
+        dictArmCount === 1
+          ? " · [D: _ _]"
+          : dictArmCount === 2 && dictFirstCode
+            ? ` · [D: ${dictFirstCode} _]`
+            : "";
+      v7Status.textContent = `Onset: ${armedOnsetLabel}${dictTag}`;
+    }
+    const mode = activeMajorMode();
+    if (mode === "v7" || mode === "single") {
+      const targetOnset = mode === "single" ? syl1.onset : armedOnset;
+      container
+        .querySelectorAll<HTMLElement>(".touch-onset-pad[data-onset]")
+        .forEach((pad) => {
+          pad.classList.toggle("armed", pad.dataset.onset === targetOnset);
+        });
+    }
+    if (mode === "single") {
+      const sylPreview =
+        container.querySelector<HTMLElement>("[data-syl1-status]");
+      if (sylPreview) {
+        const previewStroke = buildSingleSyllableStroke({
+          onsetCode: syl1.onset,
+          onGlide: syl1.onGlide,
+          vowel: syl1.vowel,
+          coda: syl1.coda,
+          tone: 0,
+          capitalize: view.pendingCapitalization,
+        });
+        const parsed = previewStroke
+          ? parseSyllableStroke(previewStroke)
+          : null;
+        const previewWord = parsed ? assembleSyllable(parsed) : "(pick vowel)";
+        const prefix =
+          view.piecemealCursorIndex !== null
+            ? `Piecemeal #${view.piecemealCursorIndex + 1} · `
+            : "1-Syl · ";
+        sylPreview.textContent = `${prefix}${previewWord}`;
+      }
+      container
+        .querySelectorAll<HTMLElement>(".touch-vowel-pad[data-vowel]")
+        .forEach((pad) => {
+          const spec = VOWEL_PADS.find((v) => v.code === pad.dataset.vowel);
+          const active = spec
+            ? Object.values(spec.syl1).includes(syl1.vowel)
+            : false;
+          pad.classList.toggle("armed", active);
+        });
+    }
+  }
+
+  function scheduleRender() {
+    if (activeTouchPointers.size > 0) {
+      pendingRender = true;
+      syncInPlaceVisuals();
+      return;
+    }
+    pendingRender = false;
+    render();
+  }
+
   function flushPendingRender() {
-    if (pendingRender && activeTouchGestures === 0) {
+    if (pendingRender && activeTouchPointers.size === 0) {
       pendingRender = false;
       render();
     }
+  }
+
+  const REPEAT_INITIAL_DELAY_MS = 380;
+  const REPEAT_INTERVAL_MS = 75;
+  const REPEAT_FAST_INTERVAL_MS = 45;
+  const REPEAT_ACCEL_AFTER = 8;
+
+  // Bind immediate touch response on pointerdown (no synthetic click loss on
+  // fast/drifting mobile taps) while remaining clickable in desktop/E2E tests.
+  // Optional `repeat: true` implements standard Android hold-to-repeat (e.g. Backspace/Undo).
+  function bindFastTap(
+    el: HTMLElement,
+    onActivate: (isRepeat?: boolean) => void,
+    options?: { repeat?: boolean },
+  ) {
+    let handledPointerDown = false;
+    let activePointerId: number | null = null;
+    let repeatTimer: number | null = null;
+    let repeatCount = 0;
+
+    const stopRepeat = () => {
+      if (repeatTimer !== null) {
+        window.clearTimeout(repeatTimer);
+        repeatTimer = null;
+      }
+      repeatCount = 0;
+      activePointerId = null;
+      el.classList.remove("pressed");
+      window.removeEventListener("pointerup", onWinEnd);
+      window.removeEventListener("pointercancel", onWinEnd);
+      activeGestureCleanups.delete(stopRepeat);
+    };
+
+    const scheduleRepeat = () => {
+      const delay =
+        repeatCount === 0
+          ? REPEAT_INITIAL_DELAY_MS
+          : repeatCount < REPEAT_ACCEL_AFTER
+            ? REPEAT_INTERVAL_MS
+            : REPEAT_FAST_INTERVAL_MS;
+      repeatTimer = window.setTimeout(() => {
+        repeatTimer = null;
+        if (activePointerId === null || (el as HTMLButtonElement).disabled) {
+          stopRepeat();
+          return;
+        }
+        repeatCount += 1;
+        haptic("tick");
+        onActivate(true);
+        scheduleRepeat();
+      }, delay);
+    };
+
+    const onWinEnd = (e: PointerEvent) => {
+      if (e.pointerId !== activePointerId) return;
+      stopRepeat();
+      activeTouchPointers.delete(e.pointerId);
+      flushPendingRender();
+    };
+
+    const startTap = (e: PointerEvent) => {
+      if ((el as HTMLButtonElement).disabled) return;
+      e.preventDefault();
+      handledPointerDown = true;
+      if (activePointerId !== null) {
+        activeTouchPointers.delete(activePointerId);
+        stopRepeat();
+      }
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore synthetic pointer events */
+      }
+      activePointerId = e.pointerId;
+      el.classList.add("pressed");
+      markTouchPointerDown(e.pointerId);
+      window.addEventListener("pointerup", onWinEnd);
+      window.addEventListener("pointercancel", onWinEnd);
+      activeGestureCleanups.add(stopRepeat);
+      onActivate(false);
+      if (options?.repeat) {
+        scheduleRepeat();
+      }
+    };
+    pointerStarters.set(el, startTap);
+    el.addEventListener("pointerdown", startTap);
+    el.addEventListener("lostpointercapture", (e) => {
+      if (e.pointerId === activePointerId) onWinEnd(e);
+    });
+    el.addEventListener("click", (e) => {
+      if (handledPointerDown) {
+        handledPointerDown = false;
+        e.preventDefault();
+        return;
+      }
+      if ((el as HTMLButtonElement).disabled) return;
+      onActivate(false);
+    });
+  }
+
+  // Snap touches landing on 3-4px CSS grid gutters to the closest key (<=14px)
+  function findNearestTarget(
+    parent: HTMLElement,
+    selector: string,
+    x: number,
+    y: number,
+    maxDistPx = 14,
+  ): HTMLElement | null {
+    const direct = document
+      .elementFromPoint(x, y)
+      ?.closest<HTMLElement>(selector);
+    if (
+      direct &&
+      parent.contains(direct) &&
+      !(direct as HTMLButtonElement).disabled
+    ) {
+      return direct;
+    }
+    let best: HTMLElement | null = null;
+    let bestDist = maxDistPx;
+    parent.querySelectorAll<HTMLElement>(selector).forEach((el) => {
+      if ((el as HTMLButtonElement).disabled) return;
+      const r = el.getBoundingClientRect();
+      const cx = Math.max(r.left, Math.min(x, r.right));
+      const cy = Math.max(r.top, Math.min(y, r.bottom));
+      const d = Math.hypot(x - cx, y - cy);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = el;
+      }
+    });
+    return best;
+  }
+
+  function attachGutterSnap(
+    parent: HTMLElement,
+    selector: string,
+    maxDistPx = 14,
+  ) {
+    parent.addEventListener("pointerdown", (e) => {
+      if ((e.target as Element | null)?.closest(selector)) return;
+      const nearest = findNearestTarget(
+        parent,
+        selector,
+        e.clientX,
+        e.clientY,
+        maxDistPx,
+      );
+      if (nearest) {
+        pointerStarters.get(nearest)?.(e);
+      }
+    });
   }
 
   // Shared radial Marking-Menu halo element attached to document.body
@@ -537,57 +833,102 @@ export function mountTouchKeyboard(
     let timer: number | null = null;
     let haloShown = false;
 
-    el.addEventListener("pointerdown", (e) => {
+    const updateFromCoords = (x: number, y: number) => {
+      const nextDir = computeFlickDir(x - startX, y - startY, allowed);
+      if (nextDir !== curDir) {
+        curDir = nextDir;
+        haptic("tick");
+        if (haloShown) showHalo(startX, startY, haloItems, curDir);
+      }
+    };
+
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
+      const samples =
+        typeof e.getCoalescedEvents === "function"
+          ? e.getCoalescedEvents()
+          : [];
+      if (samples.length > 0) {
+        for (const sample of samples) {
+          updateFromCoords(sample.clientX, sample.clientY);
+        }
+      } else {
+        updateFromCoords(e.clientX, e.clientY);
+      }
+    };
+
+    const onUp = (e: PointerEvent) => finish(e, false);
+    const onCancel = (e: PointerEvent) => finish(e, true);
+
+    const detachWindow = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      activeGestureCleanups.delete(detachWindow);
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      pointerId = null;
+    };
+
+    const startPad = (e: PointerEvent) => {
       e.preventDefault();
+      if (pointerId !== null) {
+        // Release any stale capture before starting a fresh press on this pad
+        activeTouchPointers.delete(pointerId);
+        detachWindow();
+      }
       try {
         el.setPointerCapture(e.pointerId);
       } catch {
         /* ignore synthetic pointer events */
       }
       pointerId = e.pointerId;
-      activeTouchGestures += 1;
+      markTouchPointerDown(e.pointerId);
       startX = e.clientX;
       startY = e.clientY;
       curDir = "C";
       haloShown = false;
       el.classList.add("pressed");
       haptic("tap");
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+      activeGestureCleanups.add(detachWindow);
       timer = window.setTimeout(() => {
         haloShown = true;
         showHalo(startX, startY, haloItems, curDir);
       }, HALO_DELAY_MS);
-    });
-
-    el.addEventListener("pointermove", (e) => {
-      if (e.pointerId !== pointerId) return;
-      const nextDir = computeFlickDir(
-        e.clientX - startX,
-        e.clientY - startY,
-        allowed,
-      );
-      if (nextDir !== curDir) {
-        curDir = nextDir;
-        haptic("tick");
-        if (haloShown) showHalo(startX, startY, haloItems, curDir);
-      }
-    });
+    };
+    pointerStarters.set(el, startPad);
+    el.addEventListener("pointerdown", startPad);
 
     const finish = (e: PointerEvent, cancelled: boolean) => {
       if (e.pointerId !== pointerId) return;
-      if (timer !== null) {
-        window.clearTimeout(timer);
-        timer = null;
+      detachWindow();
+      if (!cancelled) {
+        // Under CPU load, fast ballistic flicks may arrive with 0 pointermove
+        // events; evaluate final release coordinates directly!
+        const finalDir = computeFlickDir(
+          e.clientX - startX,
+          e.clientY - startY,
+          allowed,
+        );
+        if (finalDir !== "C") curDir = finalDir;
       }
-      pointerId = null;
-      activeTouchGestures = Math.max(0, activeTouchGestures - 1);
+      activeTouchPointers.delete(e.pointerId);
       el.classList.remove("pressed");
       if (haloShown) hideHalo();
-      if (!cancelled) onCommit(curDir);
+      const committedDir = curDir;
+      curDir = "C";
+      if (!cancelled) onCommit(committedDir);
       flushPendingRender();
     };
 
-    el.addEventListener("pointerup", (e) => finish(e, false));
-    el.addEventListener("pointercancel", (e) => finish(e, true));
+    el.addEventListener("lostpointercapture", (e) => {
+      if (e.pointerId === pointerId) finish(e, true);
+    });
   }
 
   function activeMajorMode():
@@ -609,7 +950,7 @@ export function mountTouchKeyboard(
       if (dictArmCount === 1) {
         dictFirstCode = code;
         dictArmCount = 2;
-        render();
+        scheduleRender();
         return;
       }
       const pairCode = `${dictFirstCode}${code}`;
@@ -621,7 +962,7 @@ export function mountTouchKeyboard(
         capsLock,
         view.pendingCapitalization,
       );
-      render();
+      scheduleRender();
       return;
     }
     callbacks.onV7Code(
@@ -630,7 +971,7 @@ export function mountTouchKeyboard(
       capsLock,
       view.pendingCapitalization,
     );
-    render();
+    scheduleRender();
   }
 
   function commitSingleSyllable(tone: number) {
@@ -650,7 +991,7 @@ export function mountTouchKeyboard(
     if (view.pendingCapitalization) callbacks.onSetPendingCapitalization(false);
     haptic("release");
     callbacks.onChord(stroke, capsLock);
-    render();
+    scheduleRender();
   }
 
   function fireStenoStroke(keys: Set<string>) {
@@ -819,6 +1160,7 @@ export function mountTouchKeyboard(
     for (const item of ONSET_3X3) {
       const pad = document.createElement("div");
       pad.className = `touch-pad touch-onset-pad${activeCode === item.code ? " armed" : ""}`;
+      pad.dataset.onset = item.code;
       const hints = document.createElement("div");
       hints.className = "touch-pad-hints";
       if (item.flicks.N) {
@@ -856,6 +1198,7 @@ export function mountTouchKeyboard(
       });
       grid.appendChild(pad);
     }
+    attachGutterSnap(grid, ".touch-pad");
     return grid;
   }
 
@@ -865,6 +1208,7 @@ export function mountTouchKeyboard(
 
     const status = document.createElement("div");
     status.className = "touch-sub-status";
+    status.dataset.v7Status = "1";
     const dictTag =
       dictArmCount === 1
         ? " · [D: _ _]"
@@ -880,7 +1224,7 @@ export function mountTouchKeyboard(
       renderOnset3x3(armedOnset, (code, label) => {
         armedOnset = code;
         armedOnsetLabel = label;
-        render();
+        syncInPlaceVisuals();
       }),
     );
 
@@ -889,6 +1233,7 @@ export function mountTouchKeyboard(
     for (const v of VOWEL_PADS) {
       const pad = document.createElement("div");
       pad.className = "touch-pad touch-vowel-pad";
+      pad.dataset.vowel = v.code;
       pad.innerHTML = `<div class="touch-pad-hints"><span class="hint-nw">\`</span><span class="hint-n">?</span><span class="hint-ne">´</span><span class="hint-w">~</span><span class="hint-e">´▪</span><span class="hint-sw">.▪</span><span class="hint-s">.</span></div><span class="touch-pad-main">${v.label}</span>`;
       bindMarkingPad(pad, VOWEL_TONE_HALO, (dir) => {
         emitV7Syllable(v.code, TONE_FLICK_MAP[dir] ?? 0);
@@ -904,7 +1249,8 @@ export function mountTouchKeyboard(
     dictBtn.className = dictArmCount > 0 ? "active-dict" : "";
     dictBtn.textContent = dictLocked ? "D🔒" : "D";
     dictBtn.title = "Arm 2-syllable Dictionary Mode (tap twice to lock)";
-    dictBtn.addEventListener("click", () => {
+    bindFastTap(dictBtn, () => {
+      haptic("tap");
       if (dictArmCount === 0) dictArmCount = 1;
       else if (!dictLocked) dictLocked = true;
       else {
@@ -912,7 +1258,7 @@ export function mountTouchKeyboard(
         dictArmCount = 0;
         dictFirstCode = null;
       }
-      render();
+      scheduleRender();
     });
 
     const capBtn = document.createElement("button");
@@ -920,7 +1266,8 @@ export function mountTouchKeyboard(
     capBtn.className =
       capsLock || view.pendingCapitalization ? "active-cap" : "";
     capBtn.textContent = capsLock ? "CAPS" : "⇧";
-    capBtn.addEventListener("click", () => {
+    bindFastTap(capBtn, () => {
+      haptic("tap");
       const now = performance.now();
       if (now - lastShiftTapMs < 320) {
         capsLock = !capsLock;
@@ -932,14 +1279,15 @@ export function mountTouchKeyboard(
         callbacks.onSetPendingCapitalization(!view.pendingCapitalization);
       }
       lastShiftTapMs = now;
-      render();
+      scheduleRender();
     });
 
     const retroDictBtn = document.createElement("button");
     retroDictBtn.type = "button";
     retroDictBtn.textContent = "D←2";
     retroDictBtn.title = "Convert last 2 V7 syllables to Dictionary Mode";
-    retroDictBtn.addEventListener("click", () => {
+    bindFastTap(retroDictBtn, () => {
+      haptic("tap");
       callbacks.onConvertLastTwoToDictionary();
     });
 
@@ -947,12 +1295,14 @@ export function mountTouchKeyboard(
     commitSpaceBtn.type = "button";
     commitSpaceBtn.textContent = "✓␣";
     commitSpaceBtn.title = "Finalize PREEDIT + Space (')";
-    commitSpaceBtn.addEventListener("click", () => {
+    bindFastTap(commitSpaceBtn, () => {
+      haptic("tap");
       callbacks.onFinishPreedit(true);
     });
 
     util.append(dictBtn, capBtn, retroDictBtn, commitSpaceBtn);
     vowels.appendChild(util);
+    attachGutterSnap(vowels, ".touch-pad, button");
     split.appendChild(vowels);
     wrap.appendChild(split);
 
@@ -962,34 +1312,48 @@ export function mountTouchKeyboard(
       label: string,
       onClick: () => void,
       extraClass = "",
+      repeat = false,
     ): HTMLButtonElement => {
       const b = document.createElement("button");
       b.type = "button";
       b.className = `touch-bottom-key ${extraClass}`.trim();
       b.textContent = label;
-      b.addEventListener("click", onClick);
+      bindFastTap(
+        b,
+        (isRepeat) => {
+          if (!isRepeat) haptic("tap");
+          onClick();
+        },
+        { repeat },
+      );
       return b;
     };
     bottom.append(
       mkUtil("123/A", () => {
         drawer = drawer === "caps" ? "none" : "caps";
-        render();
+        scheduleRender();
       }),
       mkUtil(",", () => callbacks.onChord("KW-BG", capsLock)),
       mkUtil(".", () => callbacks.onChord("TP-PL", capsLock)),
       mkUtil("Space", () => callbacks.onChord("S-P", capsLock)),
       mkUtil("?", () => callbacks.onChord("KW-PL", capsLock)),
-      mkUtil("* Undo", () => {
-        if (dictArmCount === 2 && dictFirstCode) {
-          dictFirstCode = null;
-          dictArmCount = dictLocked ? 1 : 0;
-          render();
-          return;
-        }
-        callbacks.onChord("*", capsLock);
-      }),
+      mkUtil(
+        "* Undo",
+        () => {
+          if (dictArmCount === 2 && dictFirstCode) {
+            dictFirstCode = null;
+            dictArmCount = dictLocked ? 1 : 0;
+            scheduleRender();
+            return;
+          }
+          callbacks.onChord("*", capsLock);
+        },
+        "",
+        true,
+      ),
       mkUtil("↵", () => callbacks.onEnter(), "enter-key"),
     );
+    attachGutterSnap(bottom, ".touch-bottom-key");
     wrap.appendChild(bottom);
     return wrap;
   }
@@ -1015,6 +1379,7 @@ export function mountTouchKeyboard(
         ? `Piecemeal #${view.piecemealCursorIndex + 1} · `
         : "1-Syl · ";
     const left = document.createElement("span");
+    left.dataset.syl1Status = "1";
     left.textContent = `${prefix}${previewWord}`;
     status.appendChild(left);
 
@@ -1053,13 +1418,15 @@ export function mountTouchKeyboard(
       const active = c.id === "glide" ? syl1.onGlide : syl1.coda === c.id;
       b.className = `touch-coda-key${active ? " active" : ""}`;
       b.textContent = c.label;
-      b.addEventListener("click", () => {
+      bindFastTap(b, () => {
+        haptic("tap");
         if (c.id === "glide") syl1.onGlide = !syl1.onGlide;
         else syl1.coda = syl1.coda === c.id ? "" : c.id;
-        render();
+        scheduleRender();
       });
       codaBar.appendChild(b);
     }
+    attachGutterSnap(codaBar, ".touch-coda-key");
     wrap.appendChild(codaBar);
 
     // Same 3x3 onsets + 5 vowel positions (with 4-way flick for 15 vowels)
@@ -1069,7 +1436,7 @@ export function mountTouchKeyboard(
       renderOnset3x3(syl1.onset, (code) => {
         syl1.onset = code;
         if (code === "w") syl1.onGlide = true;
-        render();
+        scheduleRender();
       }),
     );
 
@@ -1079,6 +1446,7 @@ export function mountTouchKeyboard(
       const pad = document.createElement("div");
       const active = Object.values(v.syl1).includes(syl1.vowel);
       pad.className = `touch-pad touch-vowel-pad${active ? " armed" : ""}`;
+      pad.dataset.vowel = v.code;
       const hints = document.createElement("div");
       hints.className = "touch-pad-hints";
       if (v.syl1.N)
@@ -1100,19 +1468,31 @@ export function mountTouchKeyboard(
       }
       bindMarkingPad(pad, halo, (dir) => {
         syl1.vowel = halo[dir] ?? v.syl1.C ?? v.code;
-        render();
+        scheduleRender();
       });
       vowels.appendChild(pad);
     }
 
     const util = document.createElement("div");
     util.className = "touch-util-2x2";
-    const mkSmall = (label: string, fn: () => void, cls = "") => {
+    const mkSmall = (
+      label: string,
+      fn: () => void,
+      cls = "",
+      repeat = false,
+    ) => {
       const b = document.createElement("button");
       b.type = "button";
       if (cls) b.className = cls;
       b.textContent = label;
-      b.addEventListener("click", fn);
+      bindFastTap(
+        b,
+        (isRepeat) => {
+          if (!isRepeat) haptic("tap");
+          fn();
+        },
+        { repeat },
+      );
       return b;
     };
     util.append(
@@ -1121,7 +1501,7 @@ export function mountTouchKeyboard(
         () => callbacks.onSetPendingCapitalization(!view.pendingCapitalization),
         capsLock || view.pendingCapitalization ? "active-cap" : "",
       ),
-      mkSmall("*", () => callbacks.onChord("*", capsLock)),
+      mkSmall("*", () => callbacks.onChord("*", capsLock), "", true),
       mkSmall("␣", () => {
         if (syl1.vowel) commitSingleSyllable(0);
         else callbacks.onChord("S-P", capsLock);
@@ -1132,6 +1512,7 @@ export function mountTouchKeyboard(
       }),
     );
     vowels.appendChild(util);
+    attachGutterSnap(vowels, ".touch-pad, button");
     split.appendChild(vowels);
     wrap.appendChild(split);
 
@@ -1145,9 +1526,10 @@ export function mountTouchKeyboard(
       b.className = "touch-tone-btn";
       b.textContent = item.label;
       if (item.stopOnly && !stopOk) b.disabled = true;
-      b.addEventListener("click", () => commitSingleSyllable(item.t));
+      bindFastTap(b, () => commitSingleSyllable(item.t));
       toneStrip.appendChild(b);
     }
+    attachGutterSnap(toneStrip, ".touch-tone-btn");
     wrap.appendChild(toneStrip);
     return wrap;
   }
@@ -1239,16 +1621,31 @@ export function mountTouchKeyboard(
         b.type = "button";
         b.className = "touch-emily-tile";
         b.textContent = cmd.label;
-        b.addEventListener("click", () => {
-          callbacks.onChord(
-            buildEmilyStroke({
-              pattern: cmd.pattern,
-              variant: cmd.variant,
-              repeat: emilyRepeat,
-            }),
-            capsLock,
-          );
-        });
+        const repeatableNav = [
+          "↑",
+          "←",
+          "→",
+          "↓",
+          "PgUp",
+          "PgDn",
+          "Bksp",
+          "Del",
+        ].includes(cmd.label);
+        bindFastTap(
+          b,
+          (isRepeat) => {
+            if (!isRepeat) haptic("tap");
+            callbacks.onChord(
+              buildEmilyStroke({
+                pattern: cmd.pattern,
+                variant: cmd.variant,
+                repeat: emilyRepeat,
+              }),
+              capsLock,
+            );
+          },
+          { repeat: repeatableNav },
+        );
         grid.appendChild(b);
       }
     } else {
@@ -1321,7 +1718,14 @@ export function mountTouchKeyboard(
       undoBtn.type = "button";
       undoBtn.className = "touch-mini-btn";
       undoBtn.textContent = "⌫ Stroke (*)";
-      undoBtn.addEventListener("click", () => callbacks.onChord("*", false));
+      bindFastTap(
+        undoBtn,
+        (isRepeat) => {
+          if (!isRepeat) haptic("tap");
+          callbacks.onChord("*", false);
+        },
+        { repeat: true },
+      );
       const nextBtn = document.createElement("button");
       nextBtn.type = "button";
       nextBtn.className = "touch-mini-btn";
@@ -1368,16 +1772,38 @@ export function mountTouchKeyboard(
     numBar.textContent = "# (Number / Plover Bar)";
     surface.appendChild(numBar);
 
-    const bank = document.createElement("div");
-    bank.className = "touch-steno-bank";
-    for (const item of STENO_BANK) {
+    // Ergonomic split steno banks: generous center divider + wide recessed '*'
+    // valley prevents left-thumb (H/R/O) and right-thumb (F/R/E) collisions!
+    const banks = document.createElement("div");
+    banks.className = "touch-steno-banks";
+
+    const leftBank = document.createElement("div");
+    leftBank.className = "touch-steno-left";
+    for (const item of STENO_LEFT_BANK) {
       const k = document.createElement("div");
-      k.className = `touch-steno-key${item.tall ? " tall" : ""}${item.star ? " star" : ""}`;
+      k.className = `touch-steno-key${item.tall ? " tall" : ""}`;
       k.dataset.steno = item.key;
       k.textContent = item.label;
-      bank.appendChild(k);
+      leftBank.appendChild(k);
     }
-    surface.appendChild(bank);
+
+    const starCenter = document.createElement("div");
+    starCenter.className = "touch-steno-key star touch-steno-star-col";
+    starCenter.dataset.steno = "*";
+    starCenter.textContent = "*";
+
+    const rightBank = document.createElement("div");
+    rightBank.className = "touch-steno-right";
+    for (const item of STENO_RIGHT_BANK) {
+      const k = document.createElement("div");
+      k.className = "touch-steno-key";
+      k.dataset.steno = item.key;
+      k.textContent = item.label;
+      rightBank.appendChild(k);
+    }
+
+    banks.append(leftBank, starCenter, rightBank);
+    surface.appendChild(banks);
 
     const vowels = document.createElement("div");
     vowels.className = "touch-steno-vowels";
@@ -1389,7 +1815,7 @@ export function mountTouchKeyboard(
       ["U", "U", false],
     ] as [string, string, boolean][]) {
       const k = document.createElement("div");
-      k.className = `touch-steno-key${isStar ? " star" : ""}`;
+      k.className = `touch-steno-key${isStar ? " star touch-steno-star-vowel" : ""}`;
       k.dataset.steno = key;
       k.textContent = label;
       vowels.appendChild(k);
@@ -1405,13 +1831,100 @@ export function mountTouchKeyboard(
       if (prev) prev.textContent = lit.size ? serializeStrokeKeys(lit) : "—";
     };
 
+    const keyAllowedForPointer = (
+      key: string,
+      bank: "left" | "right" | "both",
+    ): boolean => {
+      // When 2+ thumbs are down simultaneously, lock each thumb to its own
+      // steno half (+ # and *) so thumbs brushing near the center cannot
+      // accidentally latch keys from the opposite hand!
+      if (activeStenoPointers.size < 2 || bank === "both") return true;
+      return bank === "left"
+        ? STENO_LEFT_KEYS.has(key)
+        : STENO_RIGHT_KEYS.has(key);
+    };
+
+    const latchStenoAt = (
+      x: number,
+      y: number,
+      entry: {
+        keys: Set<string>;
+        bank: "left" | "right" | "both";
+        lastX: number;
+        lastY: number;
+      },
+    ) => {
+      const directEl = document
+        .elementFromPoint(x, y)
+        ?.closest<HTMLElement>("[data-steno]");
+      const target =
+        directEl && surface.contains(directEl)
+          ? directEl
+          : findNearestTarget(surface, "[data-steno]", x, y, 10);
+      const key = target?.dataset.steno;
+      if (!key || !keyAllowedForPointer(key, entry.bank)) return;
+      // Never gutter-snap onto '*' across the center valley; require a direct hit
+      // so thumbs brushing the divider never accidentally inject an asterisk.
+      if (key === "*" && target !== directEl) return;
+      if (!activeGlideChord.has(key)) haptic("tick");
+      entry.keys.add(key);
+      activeGlideChord.add(key);
+    };
+
+    let starRepeatTimer: number | null = null;
+    let starRepeatCount = 0;
+    let starDidRepeat = false;
+
+    const stopStarRepeat = () => {
+      if (starRepeatTimer !== null) {
+        window.clearTimeout(starRepeatTimer);
+        starRepeatTimer = null;
+      }
+      starRepeatCount = 0;
+      activeGestureCleanups.delete(stopStarRepeat);
+    };
+
+    const scheduleStarRepeat = () => {
+      const delay =
+        starRepeatCount === 0
+          ? REPEAT_INITIAL_DELAY_MS
+          : starRepeatCount < REPEAT_ACCEL_AFTER
+            ? REPEAT_INTERVAL_MS
+            : REPEAT_FAST_INTERVAL_MS;
+      starRepeatTimer = window.setTimeout(() => {
+        starRepeatTimer = null;
+        if (
+          activeStenoPointers.size !== 1 ||
+          activeGlideChord.size !== 1 ||
+          !activeGlideChord.has("*")
+        ) {
+          stopStarRepeat();
+          return;
+        }
+        starDidRepeat = true;
+        starRepeatCount += 1;
+        haptic("tick");
+        callbacks.onChord("*", capsLock);
+        scheduleStarRepeat();
+      }, delay);
+    };
+
     surface.addEventListener("pointerdown", (e) => {
-      const target = (e.target as HTMLElement | null)?.closest<HTMLElement>(
+      const target = findNearestTarget(
+        surface,
         "[data-steno]",
+        e.clientX,
+        e.clientY,
+        12,
       );
       const key = target?.dataset.steno;
       if (!key) return;
       e.preventDefault();
+      try {
+        surface.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore synthetic pointer events */
+      }
       if (stenoStickyMode) {
         haptic("tap");
         if (stenoStickyKeys.has(key)) stenoStickyKeys.delete(key);
@@ -1420,38 +1933,83 @@ export function mountTouchKeyboard(
         return;
       }
       haptic("tap");
-      activeStenoPointers.set(e.pointerId, new Set([key]));
-      activeTouchGestures += 1;
+      const bank: "left" | "right" | "both" =
+        key === "*" || key === "#"
+          ? "both"
+          : STENO_LEFT_KEYS.has(key)
+            ? "left"
+            : "right";
+      activeStenoPointers.set(e.pointerId, {
+        keys: new Set([key]),
+        bank,
+        lastX: e.clientX,
+        lastY: e.clientY,
+      });
+      markTouchPointerDown(e.pointerId);
       activeGlideChord.add(key);
+      if (
+        key === "*" &&
+        activeStenoPointers.size === 1 &&
+        activeGlideChord.size === 1
+      ) {
+        starDidRepeat = false;
+        activeGestureCleanups.add(stopStarRepeat);
+        scheduleStarRepeat();
+      } else {
+        stopStarRepeat();
+      }
       syncLights();
     });
 
     surface.addEventListener("pointermove", (e) => {
-      if (stenoStickyMode || !activeStenoPointers.has(e.pointerId)) return;
-      const el = document.elementFromPoint(e.clientX, e.clientY);
-      const key = el?.closest<HTMLElement>("[data-steno]")?.dataset.steno;
-      if (key) {
-        if (!activeGlideChord.has(key)) haptic("tick");
-        activeStenoPointers.get(e.pointerId)!.add(key);
-        activeGlideChord.add(key);
-        syncLights();
+      if (stenoStickyMode) return;
+      const entry = activeStenoPointers.get(e.pointerId);
+      if (!entry) return;
+      const samples =
+        typeof e.getCoalescedEvents === "function"
+          ? e.getCoalescedEvents()
+          : [];
+      const points = samples.length > 0 ? samples : [e];
+      for (const pt of points) {
+        // Interpolate every 8px so dropped frames under CPU stress never skip keys!
+        const dx = pt.clientX - entry.lastX;
+        const dy = pt.clientY - entry.lastY;
+        const dist = Math.hypot(dx, dy);
+        const steps = Math.max(1, Math.ceil(dist / 8));
+        for (let s = 1; s <= steps; s++) {
+          const sx = entry.lastX + (dx * s) / steps;
+          const sy = entry.lastY + (dy * s) / steps;
+          latchStenoAt(sx, sy, entry);
+        }
+        entry.lastX = pt.clientX;
+        entry.lastY = pt.clientY;
       }
+      if (activeGlideChord.size > 1) stopStarRepeat();
+      syncLights();
     });
 
     const endGlide = (e: PointerEvent) => {
       if (!activeStenoPointers.has(e.pointerId)) return;
       activeStenoPointers.delete(e.pointerId);
-      activeTouchGestures = Math.max(0, activeTouchGestures - 1);
-      if (activeStenoPointers.size === 0 && activeGlideChord.size > 0) {
-        const chord = new Set(activeGlideChord);
-        activeGlideChord = new Set();
-        syncLights();
-        fireStenoStroke(chord);
+      activeTouchPointers.delete(e.pointerId);
+      if (activeStenoPointers.size === 0) {
+        stopStarRepeat();
+        if (starDidRepeat) {
+          starDidRepeat = false;
+          activeGlideChord = new Set();
+          syncLights();
+        } else if (activeGlideChord.size > 0) {
+          const chord = new Set(activeGlideChord);
+          activeGlideChord = new Set();
+          syncLights();
+          fireStenoStroke(chord);
+        }
       }
       flushPendingRender();
     };
     surface.addEventListener("pointerup", endGlide);
     surface.addEventListener("pointercancel", endGlide);
+    surface.addEventListener("lostpointercapture", endGlide);
 
     wrap.appendChild(surface);
 
@@ -1503,7 +2061,10 @@ export function mountTouchKeyboard(
       escBtn.type = "button";
       escBtn.className = "touch-mini-btn";
       escBtn.textContent = "Raw Esc";
-      escBtn.addEventListener("click", () => callbacks.onTelexRawEscape());
+      bindFastTap(escBtn, () => {
+        haptic("tap");
+        callbacks.onTelexRawEscape();
+      });
       status.append(lbl, escBtn);
       wrap.appendChild(status);
 
@@ -1518,40 +2079,78 @@ export function mountTouchKeyboard(
         const b = document.createElement("button");
         b.type = "button";
         b.textContent = label;
-        b.addEventListener("click", () => callbacks.onTelexKey(key));
+        bindFastTap(b, () => {
+          haptic("tap");
+          callbacks.onTelexKey(key);
+        });
         extras.appendChild(b);
       }
       wrap.appendChild(extras);
     }
 
-    const sendKey = (key: string) => {
-      haptic("tap");
+    const sendKey = (key: string, isRepeat = false) => {
+      if (!isRepeat) haptic("tap");
       if (key === "⇧") {
-        qwertyShift = !qwertyShift;
-        render();
+        const now = performance.now();
+        if (qwertyCapsLock) {
+          qwertyCapsLock = false;
+          qwertyShift = false;
+        } else if (qwertyShift && now - lastQwertyShiftTapMs < 340) {
+          qwertyCapsLock = true;
+          qwertyShift = true;
+        } else {
+          qwertyShift = !qwertyShift;
+        }
+        lastQwertyShiftTapMs = now;
+        scheduleRender();
         return;
       }
       if (key === "?123" || key === "ABC") {
         qwertySymbols = !qwertySymbols;
-        render();
+        scheduleRender();
         return;
       }
       if (key === "⌫") {
+        lastNormalChar = "";
         if (isTelex) callbacks.onTelexBackspace();
         else callbacks.onNormalBackspace();
         return;
       }
       if (key === "↵") {
+        lastNormalChar = "";
         callbacks.onEnter();
         return;
       }
-      const ch = qwertyShift && /^[a-z]$/.test(key) ? key.toUpperCase() : key;
-      if (qwertyShift) {
-        qwertyShift = false;
-        render();
+      if (!isTelex && key === " ") {
+        const now = performance.now();
+        if (
+          !isRepeat &&
+          lastNormalChar === " " &&
+          now - lastNormalSpaceMs < 320
+        ) {
+          lastNormalChar = "";
+          lastNormalSpaceMs = 0;
+          callbacks.onNormalBackspace();
+          callbacks.onNormalText(". ");
+          return;
+        }
+        lastNormalChar = /[a-zA-Z0-9]/.test(lastNormalChar) ? " " : "";
+        lastNormalSpaceMs = now;
+        callbacks.onNormalText(" ");
+        return;
       }
-      if (isTelex) callbacks.onTelexKey(ch);
-      else callbacks.onNormalText(ch);
+      const upper = qwertyShift || qwertyCapsLock;
+      const ch = upper && /^[a-z]$/.test(key) ? key.toUpperCase() : key;
+      if (qwertyShift && !qwertyCapsLock) {
+        qwertyShift = false;
+        scheduleRender();
+      }
+      if (isTelex) {
+        callbacks.onTelexKey(ch);
+      } else {
+        lastNormalChar = ch;
+        callbacks.onNormalText(ch);
+      }
     };
 
     const rows = qwertySymbols ? QWERTY_SYMBOLS : QWERTY_ALPHA;
@@ -1562,15 +2161,23 @@ export function mountTouchKeyboard(
         const b = document.createElement("button");
         b.type = "button";
         const wide = k === "⇧" || k === "⌫" || k === "ABC";
-        b.className = `touch-q-key${wide ? " wide" : ""}${k === "⇧" && qwertyShift ? " active" : ""}`;
-        b.textContent = qwertyShift && /^[a-z]$/.test(k) ? k.toUpperCase() : k;
+        const shiftActive = k === "⇧" && (qwertyShift || qwertyCapsLock);
+        b.className = `touch-q-key${wide ? " wide" : ""}${shiftActive ? " active" : ""}`;
+        b.textContent =
+          k === "⇧" && qwertyCapsLock
+            ? "⇪"
+            : (qwertyShift || qwertyCapsLock) && /^[a-z]$/.test(k)
+              ? k.toUpperCase()
+              : k;
         if (isTelex && !qwertySymbols && TELEX_SUBS[k]) {
           const sub = document.createElement("span");
           sub.className = "touch-q-sub";
           sub.textContent = TELEX_SUBS[k];
           b.appendChild(sub);
         }
-        b.addEventListener("click", () => sendKey(k));
+        bindFastTap(b, (isRepeat) => sendKey(k, isRepeat), {
+          repeat: k === "⌫",
+        });
         rEl.appendChild(b);
       }
       wrap.appendChild(rEl);
@@ -1589,10 +2196,13 @@ export function mountTouchKeyboard(
       b.type = "button";
       b.className = `touch-q-key ${cls}`.trim();
       b.textContent = label;
-      b.addEventListener("click", () => sendKey(k));
+      bindFastTap(b, (isRepeat) => sendKey(k, isRepeat), {
+        repeat: !isTelex && k === " ",
+      });
       bottom.appendChild(b);
     }
     wrap.appendChild(bottom);
+    attachGutterSnap(wrap, ".touch-q-key", 12);
     return wrap;
   }
 
@@ -1660,7 +2270,10 @@ export function mountTouchKeyboard(
         b.type = "button";
         b.className = "touch-bottom-key";
         b.textContent = ch;
-        b.addEventListener("click", () => callbacks.onAppendCapital(ch));
+        bindFastTap(b, () => {
+          haptic("tap");
+          callbacks.onAppendCapital(ch);
+        });
         grid.appendChild(b);
       }
       panel.appendChild(grid);
@@ -1670,6 +2283,7 @@ export function mountTouchKeyboard(
   }
 
   function render() {
+    clearActiveGestureCleanups();
     container.hidden = !view.visible;
     if (!view.visible) {
       hideHalo();
@@ -1716,11 +2330,14 @@ export function mountTouchKeyboard(
         if (!dictLocked) dictArmCount = 0;
         syl1 = { onset: "0", onGlide: false, vowel: "", coda: "" };
         oneShotPlover = false;
+        qwertyShift = false;
+        qwertyCapsLock = false;
+        lastNormalChar = "";
         drawer = "none";
         activeStenoPointers.clear();
         activeGlideChord = new Set();
         stenoStickyKeys.clear();
-        activeTouchGestures = 0;
+        activeTouchPointers.clear();
         pendingRender = false;
         hideHalo();
       }
@@ -1728,7 +2345,7 @@ export function mountTouchKeyboard(
         drawer = "none";
         activeStenoPointers.clear();
         activeGlideChord = new Set();
-        activeTouchGestures = 0;
+        activeTouchPointers.clear();
         pendingRender = false;
         if (prevVisible) render();
         return;
@@ -1737,7 +2354,7 @@ export function mountTouchKeyboard(
       // Do not tear down the DOM under an active thumb flick or steno glide
       // when a delayed async Plover/inference snapshot arrives in the same mode.
       if (
-        activeTouchGestures > 0 &&
+        activeTouchPointers.size > 0 &&
         prevVisible &&
         !epochChanged &&
         nextMode === lastRenderedMode
@@ -1753,6 +2370,10 @@ export function mountTouchKeyboard(
       render();
     },
     destroy() {
+      clearActiveGestureCleanups();
+      window.removeEventListener("pointerup", onWindowPointerEnd);
+      window.removeEventListener("pointercancel", onWindowPointerEnd);
+      window.removeEventListener("blur", onWindowBlur);
       haloEl.remove();
     },
   };

@@ -115,6 +115,7 @@ interface AndroidImeBridge {
   requestInferenceSync?(body: string, requestId: number): string;
   requestPlover(body: string, requestId: number): void;
   getInputGeneration?(): number;
+  getEditorSessionId?(): number;
   setPreeditText?(
     text: string,
     grammarSectionsJson: string,
@@ -165,6 +166,7 @@ let androidStenoModeEnabled = androidIme?.isStenoModeEnabled?.() ?? true;
 let androidTelexModeEnabled = androidIme?.isTelexModeEnabled?.() ?? false;
 let androidTelexReady = androidIme?.isTelexReady?.() ?? false;
 let androidInputEpoch = androidIme?.getInputGeneration?.() ?? 0;
+let androidEditorSessionId = androidIme?.getEditorSessionId?.() ?? 0;
 let androidRawOutlineMode = androidIme?.isRawOutlineMode?.() ?? false;
 let androidPlainTextMode = androidIme?.isPlainTextMode?.() ?? false;
 let androidPloverPaused = androidIme?.isPloverPaused?.() ?? false;
@@ -175,6 +177,15 @@ let androidTelexRawText = androidIme?.getTelexRawText?.() ?? "";
 let pendingCapitalizationState = false;
 let touchKeyboardUi: ReturnType<typeof mountTouchKeyboard> | null = null;
 let keyboardCapsLockActive = false;
+
+function currentTouchSessionId(): number {
+  if (typeof androidIme?.getEditorSessionId === "function") {
+    androidEditorSessionId = androidIme.getEditorSessionId();
+  }
+  return androidEditorSessionId > 0
+    ? androidEditorSessionId
+    : androidInputEpoch;
+}
 
 function isAndroidEffectiveTelexMode(): boolean {
   return (
@@ -1675,7 +1686,7 @@ function updateDisplay(): void {
   }
   scrollToBottom(display);
   touchKeyboardUi?.update({
-    epoch: androidInputEpoch,
+    epoch: currentTouchSessionId(),
     visible: androidTouchUiVisible,
     hardwareKeyboardConnected: androidHardwareKeyboardConnected,
     stenoMode: androidStenoModeEnabled,
@@ -1717,6 +1728,7 @@ const sandboxInputEnabled = androidIme?.isSandboxInputEnabled?.() ?? false;
 function inputContext(): ImeInputContext {
   return {
     epoch: androidInputEpoch,
+    editorSessionId: currentTouchSessionId(),
     steno: androidStenoModeEnabled,
     telex: androidTelexModeEnabled,
     telexReady: androidTelexReady,
@@ -1739,6 +1751,9 @@ function acceptDisplayRevision(revision?: number): boolean {
 
 function applyInputSnapshotFields(snapshot: ImeSnapshot): void {
   androidInputEpoch = snapshot.epoch;
+  if (typeof androidIme?.getEditorSessionId === "function") {
+    androidEditorSessionId = androidIme.getEditorSessionId();
+  }
   // In sandbox mode, overlay live native bridge flags so a delayed async
   // Plover reply can never revert a newer mode, raw-outline, or touch toggle.
   androidStenoModeEnabled = sandboxInputEnabled
@@ -1788,9 +1803,15 @@ function renderInputSnapshot(snapshot: ImeSnapshot, revision?: number) {
   updateDisplay();
 }
 function submitInputCommand(command: Record<string, unknown>) {
-  androidIme?.submitInputCommand?.(
-    JSON.stringify({ ...command, epoch: androidInputEpoch }),
-  );
+  const payload: Record<string, unknown> = {
+    ...command,
+    epoch: androidInputEpoch,
+  };
+  if (typeof androidIme?.getEditorSessionId === "function") {
+    androidEditorSessionId = androidIme.getEditorSessionId();
+    payload.sessionId = androidEditorSessionId;
+  }
+  androidIme?.submitInputCommand?.(JSON.stringify(payload));
   return Promise.resolve();
 }
 // Android owns input in the sandbox. Browser bridge tests and older hosts
@@ -2769,6 +2790,9 @@ function syncAndroidDisplayState(): void {
   // Always overlay live native flags so a cold or not-yet-refreshed snapshot
   // can never revert mode, pause, or readiness state.
   androidInputEpoch = liveEpoch;
+  if (typeof androidIme.getEditorSessionId === "function") {
+    androidEditorSessionId = androidIme.getEditorSessionId();
+  }
   androidStenoModeEnabled =
     androidIme.isStenoModeEnabled?.() ?? androidStenoModeEnabled;
   androidTelexModeEnabled =
@@ -2915,7 +2939,7 @@ if (!isDictionaryManagementPage) {
       },
       onSetInputMode: (mode) => {
         if (typeof androidIme?.setInputMode === "function") {
-          androidIme.setInputMode(mode, androidInputEpoch);
+          androidIme.setInputMode(mode, currentTouchSessionId());
         } else {
           androidStenoModeEnabled = mode === "v7_plover";
           androidTelexModeEnabled = mode === "telex";
@@ -2924,11 +2948,11 @@ if (!isDictionaryManagementPage) {
         }
       },
       onFinishPreedit: (insertSpace) => {
-        androidIme?.finishPreedit?.(insertSpace, androidInputEpoch);
+        androidIme?.finishPreedit?.(insertSpace, currentTouchSessionId());
       },
       onEnter: () => {
         if (typeof androidIme?.sendTouchEnter === "function") {
-          androidIme.sendTouchEnter(androidInputEpoch);
+          androidIme.sendTouchEnter(currentTouchSessionId());
         } else {
           void inputEngine.key({
             action: "keydown",
@@ -2945,15 +2969,15 @@ if (!isDictionaryManagementPage) {
         }
       },
       onTelexKey: (key) =>
-        androidIme?.sendTouchTelexKey?.(key, androidInputEpoch),
+        androidIme?.sendTouchTelexKey?.(key, currentTouchSessionId()),
       onTelexBackspace: () =>
-        androidIme?.sendTouchTelexBackspace?.(androidInputEpoch),
+        androidIme?.sendTouchTelexBackspace?.(currentTouchSessionId()),
       onTelexRawEscape: () =>
-        androidIme?.sendTouchTelexRawEscape?.(androidInputEpoch),
+        androidIme?.sendTouchTelexRawEscape?.(currentTouchSessionId()),
       onNormalText: (text) =>
-        androidIme?.sendTouchNormalText?.(text, androidInputEpoch),
+        androidIme?.sendTouchNormalText?.(text, currentTouchSessionId()),
       onNormalBackspace: () =>
-        androidIme?.sendTouchNormalBackspace?.(androidInputEpoch),
+        androidIme?.sendTouchNormalBackspace?.(currentTouchSessionId()),
       onClipboard: (slot, copy) => {
         if (copy) void copyClipboardSlot(slot);
         else void pasteClipboardSlot(slot);

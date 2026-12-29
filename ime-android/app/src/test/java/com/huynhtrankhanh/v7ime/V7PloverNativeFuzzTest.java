@@ -2368,4 +2368,237 @@ public class V7PloverNativeFuzzTest {
             service.destroy();
         }
     }
+
+    @Test public void touchBackspaceAndV7UndoDeleteSelectedTextAndSurviveIpcLag() throws Exception {
+        var service = Robolectric.buildService(Ime.class).create();
+        Ime ime = service.get();
+        WebViewHarness webView = new WebViewHarness(ime);
+        activeWebViewHarness = webView;
+        try {
+            ime.onCreateInputView();
+            Host host = startSuggestionEditor(ime, "hello world", InputType.TYPE_CLASS_TEXT);
+            ShadowLooper.idleMainLooper();
+            Object bridge = webView.bridges.get(webView.currentView);
+            assertNotNull("Expected AndroidBridge to be registered", bridge);
+            Method getSession = bridge.getClass().getMethod("getEditorSessionId");
+            Method setMode = bridge.getClass().getMethod("setInputMode", String.class, int.class);
+            Method normalBs = bridge.getClass().getMethod("sendTouchNormalBackspace", int.class);
+            Method normalTxt = bridge.getClass().getMethod("sendTouchNormalText", String.class, int.class);
+            Method telexBs = bridge.getClass().getMethod("sendTouchTelexBackspace", int.class);
+            Method finishPreedit = bridge.getClass().getMethod("finishPreedit", boolean.class, int.class);
+            Method submitCmd = bridge.getClass().getMethod("submitInputCommand", String.class);
+
+            int sessionId = (Integer) getSession.invoke(bridge);
+            assertTrue("editorSessionId must be positive", sessionId > 0);
+
+            // 1. Normal mode: deleting selected text deletes the exact selected range
+            setMode.invoke(bridge, "normal", sessionId);
+            ShadowLooper.idleMainLooper();
+            Selection.setSelection(host.editor.getText(), 6, 11); // "world"
+            normalBs.invoke(bridge, sessionId);
+            ShadowLooper.idleMainLooper();
+            assertEquals("hello ", host.editor.getText().toString());
+
+            // 2. Telex mode: deleting selected text deletes the exact selected range
+            setMode.invoke(bridge, "telex", sessionId);
+            ShadowLooper.idleMainLooper();
+            host.editor.setText("xin chao ban");
+            Selection.setSelection(host.editor.getText(), 4, 9); // "chao "
+            telexBs.invoke(bridge, sessionId);
+            ShadowLooper.idleMainLooper();
+            assertEquals("xin ban", host.editor.getText().toString());
+
+            // 3. V7 mode: '* Undo' deletes selected text AND deletes backward when preedit is empty
+            setMode.invoke(bridge, "v7_plover", sessionId);
+            ShadowLooper.idleMainLooper();
+            host.editor.setText("viet nam dep");
+            Selection.setSelection(host.editor.getText(), 5, 9); // "nam "
+            // Intentionally pass stale epoch=0 with current sessionId to also verify IPC-lag resilience
+            submitCmd.invoke(bridge, new JSONObject()
+                    .put("type", "chord").put("stroke", "*")
+                    .put("epoch", 0).put("sessionId", sessionId).toString());
+            ShadowLooper.idleMainLooper();
+            assertEquals("viet dep", host.editor.getText().toString());
+
+            // Empty preedit + no selection -> deletes 1 char backward
+            Selection.setSelection(host.editor.getText(), host.editor.length());
+            submitCmd.invoke(bridge, new JSONObject()
+                    .put("type", "chord").put("stroke", "*")
+                    .put("epoch", 0).put("sessionId", sessionId).toString());
+            ShadowLooper.idleMainLooper();
+            assertEquals("viet de", host.editor.getText().toString());
+
+            // 4. System-stress IPC lag: finishPreedit increments inputGeneration, same sessionId STILL accepted!
+            setMode.invoke(bridge, "normal", sessionId);
+            ShadowLooper.idleMainLooper();
+            int genBefore = epoch(ime);
+            finishPreedit.invoke(bridge, false, sessionId);
+            ShadowLooper.idleMainLooper();
+            assertTrue("finishPreedit should bump inputGeneration", epoch(ime) > genBefore);
+            normalTxt.invoke(bridge, "!", sessionId);
+            ShadowLooper.idleMainLooper();
+            assertEquals("viet de!", host.editor.getText().toString());
+
+            // 5. Cross-editor isolation: new editor bumps editorSessionId -> old sessionId is rejected!
+            Host nextHost = startSuggestionEditor(ime, "fresh", InputType.TYPE_CLASS_TEXT);
+            ShadowLooper.idleMainLooper();
+            int nextSessionId = (Integer) getSession.invoke(bridge);
+            assertTrue("New editor must bump editorSessionId", nextSessionId > sessionId);
+            normalTxt.invoke(bridge, "LEAK", sessionId);
+            ShadowLooper.idleMainLooper();
+            assertEquals("fresh", nextHost.editor.getText().toString());
+        } finally {
+            webView.closeAll();
+            activeWebViewHarness = null;
+            service.destroy();
+        }
+    }
+
+    @Test public void touchBridgeDeleteSelectionRepeatAndIpcLagFuzz() throws Exception {
+        int seeds = Integer.getInteger("v7.touch.bridge.fuzz.seeds", 25);
+        int steps = Integer.getInteger("v7.touch.bridge.fuzz.steps", 60);
+        String[] tokens = { "a", "b", " ", "!", "😀", "việt" };
+
+        var service = Robolectric.buildService(Ime.class).create();
+        Ime ime = service.get();
+        WebViewHarness webView = new WebViewHarness(ime);
+        activeWebViewHarness = webView;
+        try {
+            ime.onCreateInputView();
+            Host host = startSuggestionEditor(ime, "init", InputType.TYPE_CLASS_TEXT);
+            ShadowLooper.idleMainLooper();
+            Object bridge = webView.bridges.get(webView.currentView);
+            assertNotNull("Expected AndroidBridge to be registered", bridge);
+            Method getSession = bridge.getClass().getMethod("getEditorSessionId");
+            Method setMode = bridge.getClass().getMethod("setInputMode", String.class, int.class);
+            Method normalBs = bridge.getClass().getMethod("sendTouchNormalBackspace", int.class);
+            Method normalTxt = bridge.getClass().getMethod("sendTouchNormalText", String.class, int.class);
+            Method telexBs = bridge.getClass().getMethod("sendTouchTelexBackspace", int.class);
+            Method finishPreedit = bridge.getClass().getMethod("finishPreedit", boolean.class, int.class);
+            Method submitCmd = bridge.getClass().getMethod("submitInputCommand", String.class);
+
+            for (int seed = 1; seed <= seeds; seed++) {
+                Random rng = new Random(0xB41D_0000L + seed);
+                String initial = "seed" + seed + " 😀 text";
+                host = startSuggestionEditor(ime, initial, InputType.TYPE_CLASS_TEXT);
+                ShadowLooper.idleMainLooper();
+                int sessionId = (Integer) getSession.invoke(bridge);
+                StringBuilder oracle = new StringBuilder(initial);
+                int selStart = oracle.length();
+                int selEnd = oracle.length();
+                Selection.setSelection(host.editor.getText(), selStart, selEnd);
+
+                for (int step = 0; step < steps; step++) {
+                    host.extractionUnavailable = rng.nextInt(3) == 0;
+                    int op = rng.nextInt(7);
+                    if (op == 0) {
+                        // Normal text commit (replaces any active selection!)
+                        setMode.invoke(bridge, "normal", sessionId);
+                        ShadowLooper.idleMainLooper();
+                        String tok = tokens[rng.nextInt(tokens.length)];
+                        normalTxt.invoke(bridge, tok, sessionId);
+                        ShadowLooper.idleMainLooper();
+                        int lo = Math.min(selStart, selEnd);
+                        int hi = Math.max(selStart, selEnd);
+                        oracle.replace(lo, hi, tok);
+                        selStart = selEnd = lo + tok.length();
+                    } else if (op == 1 || op == 2 || op == 3) {
+                        // Hold-to-repeat backspace/undo burst (1..4 ticks) across Normal, Telex, and V7 '* Undo'
+                        String mode = op == 1 ? "normal" : (op == 2 ? "telex" : "v7_plover");
+                        setMode.invoke(bridge, mode, sessionId);
+                        ShadowLooper.idleMainLooper();
+                        int burst = 1 + rng.nextInt(4);
+                        for (int k = 0; k < burst; k++) {
+                            if (op == 1) {
+                                normalBs.invoke(bridge, sessionId);
+                            } else if (op == 2) {
+                                telexBs.invoke(bridge, sessionId);
+                            } else {
+                                // Intentionally stale epoch=0 with valid sessionId (IPC lag stress!)
+                                submitCmd.invoke(bridge, new JSONObject()
+                                        .put("type", "chord").put("stroke", "*")
+                                        .put("epoch", 0).put("sessionId", sessionId).toString());
+                            }
+                            ShadowLooper.idleMainLooper();
+                            int lo = Math.min(selStart, selEnd);
+                            int hi = Math.max(selStart, selEnd);
+                            if (lo != hi) {
+                                oracle.delete(lo, hi);
+                                selStart = selEnd = lo;
+                            } else if (lo > 0) {
+                                int cp = Character.codePointBefore(oracle, lo);
+                                int cc = Character.charCount(cp);
+                                oracle.delete(lo - cc, lo);
+                                selStart = selEnd = lo - cc;
+                            }
+                        }
+                    } else if (op == 4) {
+                        // Random forward OR backward drag selection (aligned to code point boundaries)
+                        List<Integer> bounds = new ArrayList<>();
+                        bounds.add(0);
+                        for (int idx = 0; idx < oracle.length(); ) {
+                            idx += Character.charCount(Character.codePointAt(oracle, idx));
+                            bounds.add(idx);
+                        }
+                        selStart = bounds.get(rng.nextInt(bounds.size()));
+                        selEnd = bounds.get(rng.nextInt(bounds.size()));
+                        Selection.setSelection(host.editor.getText(), selStart, selEnd);
+                    } else if (op == 5) {
+                        // IPC-lag burst: bump inputGeneration via finishPreedit, immediately type with same sessionId
+                        setMode.invoke(bridge, "normal", sessionId);
+                        ShadowLooper.idleMainLooper();
+                        finishPreedit.invoke(bridge, false, sessionId);
+                        ShadowLooper.idleMainLooper();
+                        normalTxt.invoke(bridge, "z", sessionId);
+                        ShadowLooper.idleMainLooper();
+                        int lo = Math.min(selStart, selEnd);
+                        int hi = Math.max(selStart, selEnd);
+                        oracle.replace(lo, hi, "z");
+                        selStart = selEnd = lo + 1;
+                    } else {
+                        // Cross-editor switch + hostile stale-sessionId burst MUST be dropped!
+                        int staleSession = sessionId;
+                        String fresh = "ed" + seed + "_" + step;
+                        host = startSuggestionEditor(ime, fresh, InputType.TYPE_CLASS_TEXT);
+                        ShadowLooper.idleMainLooper();
+                        sessionId = (Integer) getSession.invoke(bridge);
+                        assertTrue("Editor switch must advance sessionId", sessionId > staleSession);
+                        oracle = new StringBuilder(fresh);
+                        selStart = selEnd = oracle.length();
+                        Selection.setSelection(host.editor.getText(), 0, Math.min(2, oracle.length()));
+                        selStart = 0;
+                        selEnd = Math.min(2, oracle.length());
+
+                        normalTxt.invoke(bridge, "LEAK", staleSession);
+                        normalBs.invoke(bridge, staleSession);
+                        telexBs.invoke(bridge, staleSession);
+                        submitCmd.invoke(bridge, new JSONObject()
+                                .put("type", "chord").put("stroke", "*")
+                                .put("epoch", 0).put("sessionId", staleSession).toString());
+                        ShadowLooper.idleMainLooper();
+                    }
+
+                    String actual = host.editor.getText().toString();
+                    assertEquals("Seed " + seed + " step " + step + " op " + op + " text mismatch",
+                            oracle.toString(), actual);
+                    // Ensure no broken lone UTF-16 surrogates from emoji deletion
+                    for (int i = 0; i < actual.length(); i++) {
+                        char ch = actual.charAt(i);
+                        if (Character.isHighSurrogate(ch)) {
+                            assertTrue("Lone high surrogate at seed " + seed + " step " + step,
+                                    i + 1 < actual.length() && Character.isLowSurrogate(actual.charAt(i + 1)));
+                            i++;
+                        } else {
+                            assertFalse("Lone low surrogate at seed " + seed + " step " + step,
+                                    Character.isLowSurrogate(ch));
+                        }
+                    }
+                }
+            }
+        } finally {
+            webView.closeAll();
+            activeWebViewHarness = null;
+            service.destroy();
+        }
+    }
 }

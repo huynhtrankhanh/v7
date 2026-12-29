@@ -1146,11 +1146,29 @@ body.touch-ui-active .piecemeal-token {
   justify-content: center;
 }
 
-.touch-steno-bank {
+.touch-steno-banks {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: 4fr minmax(26px, 0.85fr) 5fr;
+}
+
+.touch-steno-left {
   display: grid;
   gap: 3px;
-  grid-template-columns: repeat(10, 1fr);
-  grid-template-rows: 50px 50px;
+  grid-template-columns: repeat(4, 1fr);
+  grid-template-rows: 52px 52px;
+}
+
+.touch-steno-right {
+  display: grid;
+  gap: 3px;
+  grid-template-columns: repeat(5, 1fr);
+  grid-template-rows: 52px 52px;
+}
+
+.touch-steno-star-col {
+  height: 107px;
+  margin-inline: 2px;
 }
 
 .touch-steno-key {
@@ -1185,13 +1203,25 @@ body.touch-ui-active .piecemeal-token {
 
 .touch-steno-vowels {
   display: grid;
-  gap: 4px;
-  grid-template-columns: 1fr 1fr 0.75fr 1fr 1fr;
+  gap: 6px;
+  grid-template-columns: 1fr 1fr 1.25fr 1fr 1fr;
+  margin-top: 2px;
 }
 
 .touch-steno-vowels .touch-steno-key {
   font-size: 15px;
-  height: 48px;
+  height: 50px;
+}
+
+.touch-steno-star-vowel {
+  margin-inline: 6px;
+}
+
+.touch-bottom-key.pressed,
+.touch-q-key.pressed {
+  background: #2e3927;
+  border-color: var(--ime-accent);
+  color: var(--ime-accent);
 }
 
 .touch-telex-extras {

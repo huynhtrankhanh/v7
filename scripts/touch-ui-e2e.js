@@ -85,6 +85,8 @@ async function run() {
     commands: [],
     telexKeys: [],
     normalTexts: [],
+    normalBackspaces: 0,
+    telexBackspaces: 0,
     ploverCommands: [],
     touchToggles: [],
     heights: [],
@@ -136,7 +138,9 @@ async function run() {
 
     await page.exposeFunction("__hostEvent", (kind, payload) => {
       if (kind === "telexKey") events.telexKeys.push(payload);
+      else if (kind === "telexBackspace") events.telexBackspaces += 1;
       else if (kind === "normalText") events.normalTexts.push(payload);
+      else if (kind === "normalBackspace") events.normalBackspaces += 1;
       else if (kind === "ploverCmd") events.ploverCommands.push(payload);
       else if (kind === "height") events.heights.push(payload);
       else if (kind === "haptic") events.haptics.push(payload);
@@ -166,6 +170,7 @@ async function run() {
       window.__telex = false;
       window.__rawOutline = false;
       window.__ploverEnabled = false;
+      window.__sessionId = 1;
       window.AndroidIme = {
         isSandboxInputEnabled: () => true,
         getInputSnapshot: () => JSON.stringify(window.__snapshot),
@@ -185,6 +190,7 @@ async function run() {
         isTelexModeEnabled: () => window.__telex,
         isTelexReady: () => true,
         getInputGeneration: () => 1,
+        getEditorSessionId: () => window.__sessionId,
         isRawOutlineMode: () => window.__rawOutline,
         isPlainTextMode: () => false,
         isHardwareKeyboardConnected: () => window.__hwConnected,
@@ -212,12 +218,14 @@ async function run() {
         sendTouchEnter: (_epoch) => {},
         sendTouchTelexKey: (k, _epoch) =>
           void window.__hostEvent("telexKey", k),
-        sendTouchTelexBackspace: (_epoch) => {},
+        sendTouchTelexBackspace: (_epoch) =>
+          void window.__hostEvent("telexBackspace", 1),
         sendTouchTelexRawEscape: (_epoch) => {},
         getTelexRawText: () => "",
         sendTouchNormalText: (t, _epoch) =>
           void window.__hostEvent("normalText", t),
-        sendTouchNormalBackspace: (_epoch) => {},
+        sendTouchNormalBackspace: (_epoch) =>
+          void window.__hostEvent("normalBackspace", 1),
         openPloverCommand: (c) => void window.__hostEvent("ploverCmd", c),
         performTouchHaptic: (k) => void window.__hostEvent("haptic", k),
         setKeyboardHeight: (h) => void window.__hostEvent("height", h),
@@ -255,7 +263,129 @@ async function run() {
       `Expected 5 vowel pads, got ${initState.vowelCount}`,
     );
 
-    // 2. V7 Predictive: tap 'h' + tap 'o' -> ho0 ("hôm"), tap 'n' + flick 'a' NE (sắc) -> verifies tap/tick/release haptics!
+    // 2. V7 Predictive: simultaneous dual-thumb overlap ('h' + 'o' down together!)
+    // Left thumb presses 'h', right thumb presses 'o' BEFORE left lifts, left lifts
+    // (must NOT tear down DOM under right thumb!), right lifts -> emits ho0 ("hôm")!
+    await page.evaluate(() => {
+      const findPad = (sel, txt) =>
+        [...document.querySelectorAll(sel)].find(
+          (e) =>
+            e.querySelector(".touch-pad-main")?.textContent?.trim() === txt,
+        );
+      const hPad = findPad(".touch-onset-pad", "h");
+      const oPad = findPad(".touch-vowel-pad", "o");
+      const hr = hPad.getBoundingClientRect();
+      const or = oPad.getBoundingClientRect();
+      hPad.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerId: 11,
+          clientX: hr.left + hr.width / 2,
+          clientY: hr.top + hr.height / 2,
+        }),
+      );
+      oPad.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerId: 12,
+          clientX: or.left + or.width / 2,
+          clientY: or.top + or.height / 2,
+        }),
+      );
+      hPad.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          pointerId: 11,
+          clientX: hr.left + hr.width / 2,
+          clientY: hr.top + hr.height / 2,
+        }),
+      );
+      oPad.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          pointerId: 12,
+          clientX: or.left + or.width / 2,
+          clientY: or.top + or.height / 2,
+        }),
+      );
+    });
+    await page.waitForFunction(() =>
+      document.getElementById("text-display").textContent.includes("hôm"),
+    );
+
+    // 2b. Zero-pointermove ballistic flick under CPU stall: pointerdown + immediate displaced pointerup
+    const cmdCountBeforeStallFlick = events.commands.length;
+    await page.evaluate(() => {
+      const aPad = [...document.querySelectorAll(".touch-vowel-pad")].find(
+        (e) => e.querySelector(".touch-pad-main")?.textContent?.trim() === "a",
+      );
+      const r = aPad.getBoundingClientRect();
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      aPad.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerId: 21,
+          clientX: cx,
+          clientY: cy,
+        }),
+      );
+      // Zero pointermove events! Release NE (+26, -26) -> Tone 1 (Sắc) = 0a1
+      aPad.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          pointerId: 21,
+          clientX: cx + 26,
+          clientY: cy - 26,
+        }),
+      );
+    });
+    await page.waitForFunction(() => true);
+    assert(
+      events.commands
+        .slice(cmdCountBeforeStallFlick)
+        .some((c) => c.type === "v7Code" && c.code === "0a1"),
+      `Expected zero-pointermove ballistic flick to resolve 0a1, got ${JSON.stringify(events.commands.slice(cmdCountBeforeStallFlick))}`,
+    );
+    // Undo the 0a1 test syllable
+    await page.evaluate(() => {
+      [...document.querySelectorAll(".touch-bottom-key")]
+        .find((b) => b.textContent.includes("Undo"))
+        .click();
+    });
+
+    // 2c. Gutter-snap test: tap exact CSS gap between two adjacent onset pads -> must still arm an onset!
+    const armedFromGutter = await page.evaluate(() => {
+      const grid = document.querySelector(".touch-onset-3x3");
+      const pads = [...grid.querySelectorAll(".touch-onset-pad")];
+      const r0 = pads[0].getBoundingClientRect();
+      const r1 = pads[1].getBoundingClientRect();
+      const gx = (r0.right + r1.left) / 2;
+      const gy = r0.top + r0.height / 2;
+      grid.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerId: 22,
+          clientX: gx,
+          clientY: gy,
+        }),
+      );
+      window.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          pointerId: 22,
+          clientX: gx,
+          clientY: gy,
+        }),
+      );
+      const armedPad = pads.find((p) => p.classList.contains("armed"));
+      return armedPad ? armedPad.dataset.onset : null;
+    });
+    assert(
+      armedFromGutter && armedFromGutter !== "0",
+      `Expected gutter tap to snap and arm an onset, got ${armedFromGutter}`,
+    );
+
     const tapPad = async (selector, text, dx = 0, dy = 0) => {
       const box = await page.evaluate(
         (sel, txt) => {
@@ -276,12 +406,6 @@ async function run() {
       if (dx || dy) await page.mouse.move(box.x + dx, box.y + dy);
       await page.mouse.up();
     };
-
-    await tapPad(".touch-onset-pad", "h");
-    await tapPad(".touch-vowel-pad", "o");
-    await page.waitForFunction(() =>
-      document.getElementById("text-display").textContent.includes("hôm"),
-    );
 
     await tapPad(".touch-onset-pad", "n");
     await tapPad(".touch-vowel-pad", "a");
@@ -349,11 +473,202 @@ async function run() {
       "Expected Emily stroke WHAOGS",
     );
 
-    // 5. Stripped Plover + Lookup button + Raw Outline mode
+    // 5. Stripped Plover: verify generous center separation (no finger collision!),
+    // dual-thumb bank isolation, dropped-frame interpolation, Lookup, & Raw Outline
     await page.click('.touch-mode-pill[data-mode="plover"]');
     await page.waitForFunction(
       () => document.querySelectorAll(".touch-steno-key").length > 15,
     );
+    const stenoSpacing = await page.evaluate(() => {
+      const rect = (k) =>
+        document.querySelector(`[data-steno="${k}"]`).getBoundingClientRect();
+      return {
+        vowelGap: rect("E").left - rect("O").right,
+        bankGap: rect("-F").left - rect("H-").right,
+      };
+    });
+    assert(
+      stenoSpacing.vowelGap >= 48,
+      `Expected wide O-E vowel valley (>=48px) to avoid thumb collision, got ${stenoSpacing.vowelGap}px`,
+    );
+    assert(
+      stenoSpacing.bankGap >= 28,
+      `Expected wide H--F bank divider (>=28px) to avoid thumb collision, got ${stenoSpacing.bankGap}px`,
+    );
+
+    // Dual-thumb non-collision & bank isolation:
+    // (a) Left thumb on H- brushes 3px into the center valley while right thumb is on -F -> clean H-F (no accidental '*')!
+    const cmdBeforeValley = events.commands.length;
+    await page.evaluate(() => {
+      const surface = document.querySelector(".touch-steno-surface");
+      const rect = (k) =>
+        surface.querySelector(`[data-steno="${k}"]`).getBoundingClientRect();
+      const hr = rect("H-");
+      const fr = rect("-F");
+      surface.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerId: 30,
+          clientX: hr.left + hr.width / 2,
+          clientY: hr.top + hr.height / 2,
+        }),
+      );
+      surface.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerId: 31,
+          clientX: fr.left + fr.width / 2,
+          clientY: fr.top + fr.height / 2,
+        }),
+      );
+      // Brush into the 8px divider valley without touching '*' directly
+      surface.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          pointerId: 30,
+          clientX: hr.right + 3,
+          clientY: hr.top + hr.height / 2,
+        }),
+      );
+      surface.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          pointerId: 30,
+          clientX: hr.right + 3,
+          clientY: hr.top + hr.height / 2,
+        }),
+      );
+      surface.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          pointerId: 31,
+          clientX: fr.left + fr.width / 2,
+          clientY: fr.top + fr.height / 2,
+        }),
+      );
+    });
+    await page.waitForFunction(() => true);
+    const valleyChord = events.commands
+      .slice(cmdBeforeValley)
+      .find((c) => c.type === "chord");
+    assert(
+      valleyChord && valleyChord.stroke === "H-F",
+      `Expected valley brush to emit clean H-F without accidental '*', got ${JSON.stringify(valleyChord)}`,
+    );
+
+    // (b) Left thumb on H-, right thumb on -F; left drifts across onto right-bank -P -> bank isolation MUST block -P!
+    const cmdBeforeIsolation = events.commands.length;
+    await page.evaluate(() => {
+      const surface = document.querySelector(".touch-steno-surface");
+      const mid = (k) => {
+        const r = surface
+          .querySelector(`[data-steno="${k}"]`)
+          .getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      };
+      const h = mid("H-");
+      const f = mid("-F");
+      const p = mid("-P");
+      surface.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerId: 31,
+          clientX: h.x,
+          clientY: h.y,
+        }),
+      );
+      surface.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerId: 32,
+          clientX: f.x,
+          clientY: f.y,
+        }),
+      );
+      // Left thumb accidentally brushes onto right-bank -P while right thumb is down!
+      surface.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          pointerId: 31,
+          clientX: p.x,
+          clientY: p.y,
+        }),
+      );
+      surface.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          pointerId: 31,
+          clientX: p.x,
+          clientY: p.y,
+        }),
+      );
+      surface.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          pointerId: 32,
+          clientX: f.x,
+          clientY: f.y,
+        }),
+      );
+    });
+    await page.waitForFunction(() => true);
+    const isoChord = events.commands
+      .slice(cmdBeforeIsolation)
+      .find((c) => c.type === "chord");
+    assert(
+      isoChord &&
+        !isoChord.stroke.includes("P") &&
+        isoChord.stroke.includes("H") &&
+        isoChord.stroke.includes("F"),
+      `Expected dual-thumb bank isolation to block right-bank -P, got ${JSON.stringify(isoChord)}`,
+    );
+
+    // Dropped-frame interpolation: jump from T- directly to H- in 1 pointermove -> must interpolate P- in between -> TPH!
+    const cmdBeforeInterp = events.commands.length;
+    await page.evaluate(() => {
+      const surface = document.querySelector(".touch-steno-surface");
+      const mid = (k) => {
+        const r = surface
+          .querySelector(`[data-steno="${k}"]`)
+          .getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      };
+      const t = mid("T-");
+      const h = mid("H-");
+      surface.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerId: 33,
+          clientX: t.x,
+          clientY: t.y,
+        }),
+      );
+      surface.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          pointerId: 33,
+          clientX: h.x,
+          clientY: h.y,
+        }),
+      );
+      surface.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          pointerId: 33,
+          clientX: h.x,
+          clientY: h.y,
+        }),
+      );
+    });
+    await page.waitForFunction(() => true);
+    const interpChord = events.commands
+      .slice(cmdBeforeInterp)
+      .find((c) => c.type === "chord");
+    assert(
+      interpChord && interpChord.stroke === "TPH",
+      `Expected 8px interpolation to recover skipped P- key (TPH), got ${JSON.stringify(interpChord)}`,
+    );
+
     await page.evaluate(() => {
       [...document.querySelectorAll(".touch-mini-btn")]
         .find((b) => b.textContent === "Lookup")
@@ -394,12 +709,173 @@ async function run() {
     await page.waitForFunction(
       () => document.querySelectorAll(".touch-q-key").length > 25,
     );
+    // Test pointerdown-only fast tap (simulating Android WebView cancelling synthetic click on fast drift!)
     await page.evaluate(() => {
-      [...document.querySelectorAll(".touch-q-key")]
-        .find((b) => b.textContent === "a")
-        .click();
+      const aBtn = [...document.querySelectorAll(".touch-q-key")].find(
+        (b) => b.textContent === "a",
+      );
+      const r = aBtn.getBoundingClientRect();
+      aBtn.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerId: 41,
+          clientX: r.left + 4,
+          clientY: r.top + 4,
+        }),
+      );
+      aBtn.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          pointerId: 41,
+          clientX: r.right + 12,
+          clientY: r.bottom + 12,
+        }),
+      );
     });
-    assert(events.normalTexts.includes("a"), "Expected Normal 'a' commit");
+    await page.waitForFunction(() => true);
+    assert(
+      events.normalTexts.includes("a"),
+      "Expected Normal 'a' commit on pointerdown even without synthetic click",
+    );
+
+    // Standard keyboard feature: double-tap Space in Normal mode -> '. '
+    const bsBeforeDoubleSpace = events.normalBackspaces;
+    await page.evaluate(() => {
+      const spBtn = [...document.querySelectorAll(".touch-q-key")].find(
+        (b) => b.textContent === "Space",
+      );
+      const r = spBtn.getBoundingClientRect();
+      for (const pid of [42, 43]) {
+        spBtn.dispatchEvent(
+          new PointerEvent("pointerdown", {
+            bubbles: true,
+            pointerId: pid,
+            clientX: r.left + 10,
+            clientY: r.top + 10,
+          }),
+        );
+        spBtn.dispatchEvent(
+          new PointerEvent("pointerup", {
+            bubbles: true,
+            pointerId: pid,
+            clientX: r.left + 10,
+            clientY: r.top + 10,
+          }),
+        );
+      }
+    });
+    await page.waitForFunction(() => true);
+    assert(
+      events.normalBackspaces > bsBeforeDoubleSpace &&
+        events.normalTexts.includes(". "),
+      "Expected double-tap Space in Normal mode to emit '. '",
+    );
+
+    // Standard keyboard feature: double-tap Shift -> Caps Lock (⇪) keeps letters uppercase!
+    await page.evaluate(() => {
+      const tapShift = (pid) => {
+        const shBtn = [...document.querySelectorAll(".touch-q-key")].find(
+          (b) => b.textContent === "⇧" || b.textContent === "⇪",
+        );
+        const r = shBtn.getBoundingClientRect();
+        shBtn.dispatchEvent(
+          new PointerEvent("pointerdown", {
+            bubbles: true,
+            pointerId: pid,
+            clientX: r.left + 5,
+            clientY: r.top + 5,
+          }),
+        );
+        shBtn.dispatchEvent(
+          new PointerEvent("pointerup", {
+            bubbles: true,
+            pointerId: pid,
+            clientX: r.left + 5,
+            clientY: r.top + 5,
+          }),
+        );
+      };
+      tapShift(44);
+      tapShift(45);
+      const bBtn = [...document.querySelectorAll(".touch-q-key")].find(
+        (b) => b.textContent === "B",
+      );
+      const cBtn = [...document.querySelectorAll(".touch-q-key")].find(
+        (b) => b.textContent === "C",
+      );
+      const br = bBtn.getBoundingClientRect();
+      const cr = cBtn.getBoundingClientRect();
+      bBtn.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerId: 46,
+          clientX: br.left + 5,
+          clientY: br.top + 5,
+        }),
+      );
+      bBtn.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          pointerId: 46,
+          clientX: br.left + 5,
+          clientY: br.top + 5,
+        }),
+      );
+      cBtn.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerId: 47,
+          clientX: cr.left + 5,
+          clientY: cr.top + 5,
+        }),
+      );
+      cBtn.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          pointerId: 47,
+          clientX: cr.left + 5,
+          clientY: cr.top + 5,
+        }),
+      );
+    });
+    await page.waitForFunction(() => true);
+    assert(
+      events.normalTexts.includes("B") && events.normalTexts.includes("C"),
+      `Expected double-tap Shift Caps Lock to emit B and C, got ${JSON.stringify(events.normalTexts)}`,
+    );
+
+    // Standard keyboard feature: hold Backspace (⌫) repeats delete and stops cleanly on lift!
+    const bsBeforeHold = events.normalBackspaces;
+    await page.evaluate(() => {
+      const delBtn = [...document.querySelectorAll(".touch-q-key")].find(
+        (b) => b.textContent === "⌫",
+      );
+      const r = delBtn.getBoundingClientRect();
+      delBtn.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerId: 48,
+          clientX: r.left + 5,
+          clientY: r.top + 5,
+        }),
+      );
+    });
+    await new Promise((r) => setTimeout(r, 620));
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new PointerEvent("pointerup", { bubbles: true, pointerId: 48 }),
+      );
+    });
+    const bsAfterLift = events.normalBackspaces;
+    await new Promise((r) => setTimeout(r, 180));
+    assert(
+      bsAfterLift - bsBeforeHold >= 3,
+      `Expected holding ⌫ for 620ms to repeat >=3 deletes, got ${bsAfterLift - bsBeforeHold}`,
+    );
+    assert(
+      events.normalBackspaces === bsAfterLift,
+      `Expected ⌫ repeat to stop immediately on pointerup (${bsAfterLift} -> ${events.normalBackspaces})`,
+    );
 
     // 7. Hardware keyboard attaches -> auto-switches to companion UI + shows Touch toggle!
     await page.evaluate(() => {

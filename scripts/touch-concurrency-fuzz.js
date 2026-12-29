@@ -81,6 +81,7 @@ async function runSeed(browser, url, bundle, seed, steps) {
   // Authoritative native service model
   const native = {
     epoch: 1,
+    sessionId: 1,
     steno: true,
     telex: false,
     telexReady: true,
@@ -100,6 +101,7 @@ async function runSeed(browser, url, bundle, seed, steps) {
   const touchVisible = () => !native.hwConnected || native.touchOverride;
   const ctx = () => ({
     epoch: native.epoch,
+    editorSessionId: native.sessionId,
     steno: native.steno,
     telex: native.telex,
     telexReady: native.telexReady,
@@ -118,6 +120,7 @@ async function runSeed(browser, url, bundle, seed, steps) {
   const staleSnapshots = [];
   let acceptedTouchCalls = 0;
   let droppedStaleEpochCalls = 0;
+  const recentChords = [];
 
   async function processPacket(packet, page) {
     if (packet.snapshot && packet.snapshot.epoch === native.epoch) {
@@ -184,11 +187,19 @@ async function runSeed(browser, url, bundle, seed, steps) {
 
   await page.exposeFunction("__fuzzDispatch", async (json) => {
     const cmd = JSON.parse(json);
-    if (cmd.epoch !== native.epoch) {
+    const isTouchAction = !(cmd.type === "select" || cmd.type === "clipboard");
+    if (isTouchAction) {
+      if (cmd.sessionId !== native.sessionId) {
+        droppedStaleEpochCalls += 1;
+        return;
+      }
+      cmd.epoch = native.epoch;
+    } else if (cmd.epoch !== native.epoch) {
       droppedStaleEpochCalls += 1;
       return;
     }
     acceptedTouchCalls += 1;
+    if (cmd.type === "chord") recentChords.push(cmd.stroke);
     const packet = JSON.parse(
       await isolate.dispatch({ ...cmd, context: ctx() }),
     );
@@ -207,7 +218,7 @@ async function runSeed(browser, url, bundle, seed, steps) {
         rev,
       );
     } else if (action === "setMode") {
-      if (arg2 !== native.epoch || native.rawOutline) {
+      if (arg2 !== native.sessionId || native.rawOutline) {
         droppedStaleEpochCalls += 1;
         return;
       }
@@ -228,7 +239,7 @@ async function runSeed(browser, url, bundle, seed, steps) {
         rev,
       );
     } else if (action === "epochGuarded") {
-      if (arg1 !== native.epoch) droppedStaleEpochCalls += 1;
+      if (arg1 !== native.sessionId) droppedStaleEpochCalls += 1;
       else acceptedTouchCalls += 1;
     }
   });
@@ -255,6 +266,7 @@ async function runSeed(browser, url, bundle, seed, steps) {
         isTelexModeEnabled: () => window.__native.telex,
         isTelexReady: () => window.__native.telexReady,
         getInputGeneration: () => window.__native.epoch,
+        getEditorSessionId: () => window.__native.sessionId,
         isRawOutlineMode: () => window.__native.rawOutline,
         isPlainTextMode: () => false,
         isHardwareKeyboardConnected: () => window.__native.hwConnected,
@@ -288,7 +300,7 @@ async function runSeed(browser, url, bundle, seed, steps) {
     await page.goto(`${url}/ime.html`, { waitUntil: "networkidle0" });
 
     for (let step = 0; step < steps; step++) {
-      const op = nextInt(12);
+      const op = nextInt(16);
 
       if (op === 0) {
         // Hardware keyboard attach / detach storm
@@ -473,7 +485,8 @@ async function runSeed(browser, url, bundle, seed, steps) {
           rev,
         );
       } else if (op === 10) {
-        // Editor change (new epoch) while transient touch state may be armed
+        // Real editor change (new sessionId + epoch) while transient touch state may be armed
+        native.sessionId += 1;
         native.epoch += 1;
         const pkt = JSON.parse(
           await isolate.dispatch({ type: "clear", context: ctx() }),
@@ -483,6 +496,253 @@ async function runSeed(browser, url, bundle, seed, steps) {
         // Simulated WebView sync (as on view recreation after config change)
         await syncBridge(page);
         await page.evaluate(() => window.syncAndroidDisplayState());
+      } else if (op === 12) {
+        // System-stress IPC lag test: bump inputGeneration (e.g. after Space/Commit)
+        // WITHOUT notifying JS yet -> next touch tap in the same editorSessionId MUST NOT drop!
+        if (
+          touchVisible() &&
+          native.steno &&
+          !native.telex &&
+          !native.rawOutline &&
+          !native.ploverEnabled
+        ) {
+          native.epoch += 1;
+          await isolate.dispatch({ type: "clear", context: ctx() });
+          // Intentionally DO NOT update WebView's androidInputEpoch yet!
+          const beforeAccepted = acceptedTouchCalls;
+          const fired = await page.evaluate(() => {
+            const pad = document.querySelector(".touch-vowel-pad");
+            if (!pad) return false;
+            const r = pad.getBoundingClientRect();
+            const cx = r.left + r.width / 2;
+            const cy = r.top + r.height / 2;
+            pad.dispatchEvent(
+              new PointerEvent("pointerdown", {
+                bubbles: true,
+                pointerId: 77,
+                clientX: cx,
+                clientY: cy,
+              }),
+            );
+            pad.dispatchEvent(
+              new PointerEvent("pointerup", {
+                bubbles: true,
+                pointerId: 77,
+                clientX: cx,
+                clientY: cy,
+              }),
+            );
+            return true;
+          });
+          if (fired) {
+            await page.waitForFunction(() => true);
+            assert(
+              acceptedTouchCalls > beforeAccepted,
+              `Seed ${seed} step ${step}: Stress IPC lag dropped a valid same-editor touch tap!`,
+            );
+          }
+        }
+      } else if (op === 13) {
+        // Simultaneous dual-thumb overlap in V7 + mid-gesture snapshot arrival!
+        if (
+          touchVisible() &&
+          native.steno &&
+          !native.telex &&
+          !native.rawOutline &&
+          !native.ploverEnabled
+        ) {
+          const onsetIdx = nextInt(9);
+          const vowelIdx = nextInt(5);
+          const beforeAccepted = acceptedTouchCalls;
+          const started = await page.evaluate(
+            (oi, vi) => {
+              const onsets = document.querySelectorAll(".touch-onset-pad");
+              const vowels = document.querySelectorAll(".touch-vowel-pad");
+              const oPad = onsets[oi];
+              const vPad = vowels[vi];
+              if (!oPad || !vPad) return false;
+              const or = oPad.getBoundingClientRect();
+              const vr = vPad.getBoundingClientRect();
+              window.__dualV = {
+                x: vr.left + vr.width / 2,
+                y: vr.top + vr.height / 2,
+              };
+              window.__dualO = {
+                x: or.left + or.width / 2,
+                y: or.top + or.height / 2,
+              };
+              oPad.dispatchEvent(
+                new PointerEvent("pointerdown", {
+                  bubbles: true,
+                  pointerId: 81,
+                  clientX: window.__dualO.x,
+                  clientY: window.__dualO.y,
+                }),
+              );
+              vPad.dispatchEvent(
+                new PointerEvent("pointerdown", {
+                  bubbles: true,
+                  pointerId: 82,
+                  clientX: window.__dualV.x,
+                  clientY: window.__dualV.y,
+                }),
+              );
+              return true;
+            },
+            onsetIdx,
+            vowelIdx,
+          );
+          if (started) {
+            // Inject live snapshot while BOTH thumbs are down!
+            const rev = ++native.revision;
+            await syncBridge(page);
+            await page.evaluate(
+              (snap, r) => window.handleAndroidInputSnapshot(snap, r),
+              native.snapshot,
+              rev,
+            );
+            // Lift left thumb first, then right thumb (zero-pointermove flick!)
+            await page.evaluate(() => {
+              window.dispatchEvent(
+                new PointerEvent("pointerup", {
+                  bubbles: true,
+                  pointerId: 81,
+                  clientX: window.__dualO.x,
+                  clientY: window.__dualO.y,
+                }),
+              );
+              window.dispatchEvent(
+                new PointerEvent("pointerup", {
+                  bubbles: true,
+                  pointerId: 82,
+                  clientX: window.__dualV.x + 24,
+                  clientY: window.__dualV.y - 24,
+                }),
+              );
+            });
+            await page.waitForFunction(() => true);
+            assert(
+              acceptedTouchCalls > beforeAccepted,
+              `Seed ${seed} step ${step}: Dual-thumb V7 overlap dropped syllable under snapshot race!`,
+            );
+          }
+        }
+      } else if (op === 14) {
+        // Plover dual-thumb bank-isolation fuzz: left thumb drifts onto right bank while right thumb is down
+        if (
+          touchVisible() &&
+          (native.rawOutline ||
+            (native.steno && !native.telex && native.ploverEnabled))
+        ) {
+          const chordsBefore = recentChords.length;
+          const ok = await page.evaluate(() => {
+            const surface = document.querySelector(".touch-steno-surface");
+            if (!surface) return false;
+            const mid = (k) => {
+              const el = surface.querySelector(`[data-steno="${k}"]`);
+              if (!el) return null;
+              const r = el.getBoundingClientRect();
+              return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+            };
+            const h = mid("H-");
+            const f = mid("-F");
+            const g = mid("-G");
+            if (!h || !f || !g) return false;
+            surface.dispatchEvent(
+              new PointerEvent("pointerdown", {
+                bubbles: true,
+                pointerId: 91,
+                clientX: h.x,
+                clientY: h.y,
+              }),
+            );
+            surface.dispatchEvent(
+              new PointerEvent("pointerdown", {
+                bubbles: true,
+                pointerId: 92,
+                clientX: f.x,
+                clientY: f.y,
+              }),
+            );
+            surface.dispatchEvent(
+              new PointerEvent("pointermove", {
+                bubbles: true,
+                pointerId: 91,
+                clientX: g.x,
+                clientY: g.y,
+              }),
+            );
+            surface.dispatchEvent(
+              new PointerEvent("pointerup", {
+                bubbles: true,
+                pointerId: 91,
+                clientX: g.x,
+                clientY: g.y,
+              }),
+            );
+            surface.dispatchEvent(
+              new PointerEvent("pointerup", {
+                bubbles: true,
+                pointerId: 92,
+                clientX: f.x,
+                clientY: f.y,
+              }),
+            );
+            return true;
+          });
+          if (ok) {
+            await page.waitForFunction(() => true);
+            const emitted = recentChords[chordsBefore];
+            assert(
+              emitted && !emitted.includes("G"),
+              `Seed ${seed} step ${step}: Left thumb bled across into right bank (-G) in chord ${emitted}`,
+            );
+          }
+        }
+      } else if (op === 15) {
+        // Interrupted hold-to-repeat Backspace / Undo fuzz: repeat timer MUST NEVER leak after cancel/blur!
+        if (touchVisible()) {
+          const pressed = await page.evaluate(() => {
+            const del = [
+              ...document.querySelectorAll(".touch-q-key, .touch-bottom-key"),
+            ].find((b) => b.textContent === "⌫" || b.textContent === "* Undo");
+            if (!del) return false;
+            const r = del.getBoundingClientRect();
+            del.dispatchEvent(
+              new PointerEvent("pointerdown", {
+                bubbles: true,
+                pointerId: 95,
+                clientX: r.left + r.width / 2,
+                clientY: r.top + r.height / 2,
+              }),
+            );
+            return true;
+          });
+          if (pressed) {
+            const cancelKind = nextInt(2);
+            if (cancelKind === 0) {
+              await page.evaluate(() =>
+                window.dispatchEvent(new Event("blur")),
+              );
+            } else {
+              await page.evaluate(() =>
+                window.dispatchEvent(
+                  new PointerEvent("pointercancel", {
+                    bubbles: true,
+                    pointerId: 95,
+                  }),
+                ),
+              );
+            }
+            const afterCancel = acceptedTouchCalls;
+            // Wait slightly past 1 tick if timer had leaked (still fast enough for fuzzing)
+            await new Promise((r) => setTimeout(r, 420));
+            assert(
+              acceptedTouchCalls === afterCancel,
+              `Seed ${seed} step ${step}: Hold-to-repeat delete timer leaked after cancel/blur!`,
+            );
+          }
+        }
       }
     }
 

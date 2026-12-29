@@ -10,6 +10,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.text.SpannableString;
 import android.text.Spanned;
@@ -113,6 +114,7 @@ public class V7ImeService extends InputMethodService {
     private final Set<Integer> preeditCaretHistory = new HashSet<>();
     private int preeditStart = -1;
     private final AtomicInteger inputGeneration = new AtomicInteger();
+    private final AtomicInteger editorSessionId = new AtomicInteger(1);
     private final GenerationOwnership<WebView> inputViewOwnership =
             new GenerationOwnership<>();
     private int inputViewGeneration;
@@ -271,6 +273,7 @@ public class V7ImeService extends InputMethodService {
         if (inputContainer != null) {
             BundledStrippedPloverRuntime.get(this).attachTo(inputContainer);
         }
+        editorSessionId.incrementAndGet();
         clearPreeditSession();
         preeditCaretHistory.clear();
         preeditStart = attribute == null ? -1
@@ -287,6 +290,7 @@ public class V7ImeService extends InputMethodService {
         suggestionEditor = false;
         updatePloverSuggestions();
         rawOutlineMode = false;
+        editorSessionId.incrementAndGet();
         clearPreeditSession();
         publishEditorModeState();
         resetHardwareInputState();
@@ -845,6 +849,53 @@ public class V7ImeService extends InputMethodService {
                 || telexHasPreedit
                 || pendingTelexDeadAccent != 0
                 || pendingComposingFinish;
+    }
+
+    private boolean hasEditorSelection(InputConnection connection) {
+        if (connection == null) return false;
+        CharSequence selected = connection.getSelectedText(0);
+        if (selected != null && selected.length() > 0) {
+            return true;
+        }
+        ExtractedText extracted = connection.getExtractedText(
+                new ExtractedTextRequest(),
+                0
+        );
+        return extracted != null
+                && extracted.selectionStart >= 0
+                && extracted.selectionEnd >= 0
+                && extracted.selectionStart != extracted.selectionEnd;
+    }
+
+    private void deleteSelectedOrBackwardChar() {
+        InputConnection connection = getCurrentInputConnection();
+        if (connection == null) return;
+        if (hasEditorSelection(connection)) {
+            connection.finishComposingText();
+            boolean committed = connection.commitText("", 1);
+            if (!committed || hasEditorSelection(connection)) {
+                long now = SystemClock.uptimeMillis();
+                connection.sendKeyEvent(
+                        new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL, 0));
+                connection.sendKeyEvent(
+                        new KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL, 0));
+            }
+            return;
+        }
+        CharSequence before = connection.getTextBeforeCursor(2, 0);
+        if (before != null && before.length() > 0) {
+            boolean deleted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                    ? connection.deleteSurroundingTextInCodePoints(1, 0)
+                    : connection.deleteSurroundingText(1, 0);
+            if (deleted) {
+                return;
+            }
+        }
+        long now = SystemClock.uptimeMillis();
+        connection.sendKeyEvent(
+                new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL, 0));
+        connection.sendKeyEvent(
+                new KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL, 0));
     }
 
     private void publishTouchUiState() {
@@ -1776,6 +1827,7 @@ public class V7ImeService extends InputMethodService {
 
     private JSONObject inputContext() throws JSONException {
         return new JSONObject().put("epoch", inputGeneration.get())
+                .put("editorSessionId", editorSessionId.get())
                 .put("steno", isV7PloverMode()).put("telex", isTelexMode())
                 .put("telexReady", telexSandbox.isReady()).put("rawOutline", rawOutlineMode)
                 .put("ploverPaused", BundledStrippedPloverRuntime.get(this).isPaused())
@@ -2229,6 +2281,18 @@ public class V7ImeService extends InputMethodService {
         public int getDisplayRevision() { return displayRevision.get(); }
 
         @JavascriptInterface
+        public int getEditorSessionId() {
+            return editorSessionId.get();
+        }
+
+        private boolean isCurrentTouchSession(int sessionId, int epoch) {
+            if (sessionId > 0) {
+                return sessionId == editorSessionId.get();
+            }
+            return epoch == inputGeneration.get();
+        }
+
+        @JavascriptInterface
         public void submitInputCommand(String json) {
             if (!isCurrentInputView()) return;
             try {
@@ -2246,8 +2310,31 @@ public class V7ImeService extends InputMethodService {
                         || "setPendingCapitalization".equals(type);
                 if (!allowed) return;
                 int epoch = command.optInt("epoch", -1);
+                int sessionId = command.optInt("sessionId", -1);
+                boolean isTouchAction = !("select".equals(type) || "clipboard".equals(type));
                 mainHandler.post(() -> {
-                    if (!isCurrentInputView() || epoch != inputGeneration.get()) return;
+                    if (!isCurrentInputView()) return;
+                    if (isTouchAction) {
+                        if (!isCurrentTouchSession(sessionId, epoch)) return;
+                        try {
+                            command.put("epoch", inputGeneration.get());
+                        } catch (JSONException ignored) {
+                        }
+                        if ("chord".equals(type) && "*".equals(command.optString("stroke"))) {
+                            InputConnection connection = getCurrentInputConnection();
+                            if (hasEditorSelection(connection)) {
+                                if (hasActiveComposition()) finishCurrentPreedit();
+                                deleteSelectedOrBackwardChar();
+                                return;
+                            }
+                            if (!rawOutlineMode && !ploverEnabled && !hasActiveComposition()) {
+                                deleteSelectedOrBackwardChar();
+                                return;
+                            }
+                        }
+                    } else if (epoch != inputGeneration.get()) {
+                        return;
+                    }
                     if ("clipboard".equals(type)
                             && command.optBoolean("copy", false)
                             && command.isNull("selected")) {
@@ -2288,10 +2375,11 @@ public class V7ImeService extends InputMethodService {
         }
 
         @JavascriptInterface
-        public void setInputMode(String mode, int epoch) {
+        public void setInputMode(String mode, int sessionId) {
             if (!isCurrentInputView() || mode == null) return;
             mainHandler.post(() -> {
-                if (!isCurrentInputView() || rawOutlineMode || epoch != inputGeneration.get()) return;
+                if (!isCurrentInputView() || rawOutlineMode
+                        || !isCurrentTouchSession(sessionId, sessionId)) return;
                 HardwareInputMode target;
                 switch (mode) {
                     case "v7_plover":
@@ -2314,10 +2402,11 @@ public class V7ImeService extends InputMethodService {
         }
 
         @JavascriptInterface
-        public void finishPreedit(boolean insertSpace, int epoch) {
+        public void finishPreedit(boolean insertSpace, int sessionId) {
             if (!isCurrentInputView()) return;
             mainHandler.post(() -> {
-                if (!isCurrentInputView() || epoch != inputGeneration.get()) return;
+                if (!isCurrentInputView()
+                        || !isCurrentTouchSession(sessionId, sessionId)) return;
                 finishCurrentPreedit();
                 if (insertSpace) {
                     appendNativeCommitSuffix(" ");
@@ -2326,10 +2415,11 @@ public class V7ImeService extends InputMethodService {
         }
 
         @JavascriptInterface
-        public void sendTouchEnter(int epoch) {
+        public void sendTouchEnter(int sessionId) {
             if (!isCurrentInputView()) return;
             mainHandler.post(() -> {
-                if (!isCurrentInputView() || epoch != inputGeneration.get()) return;
+                if (!isCurrentInputView()
+                        || !isCurrentTouchSession(sessionId, sessionId)) return;
                 if (isEffectiveTelexMode()) {
                     flushPendingTelexDeadAccent();
                     finishCurrentPreedit();
@@ -2354,37 +2444,42 @@ public class V7ImeService extends InputMethodService {
         }
 
         @JavascriptInterface
-        public void sendTouchTelexKey(String key, int epoch) {
+        public void sendTouchTelexKey(String key, int sessionId) {
             if (!isCurrentInputView() || key == null || key.isEmpty()) return;
             mainHandler.post(() -> {
-                if (!isCurrentInputView() || !isEffectiveTelexMode() || epoch != inputGeneration.get()) return;
+                if (!isCurrentInputView() || !isEffectiveTelexMode()
+                        || !isCurrentTouchSession(sessionId, sessionId)) return;
                 handleNativeTelexKey(key);
             });
         }
 
         @JavascriptInterface
-        public void sendTouchTelexBackspace(int epoch) {
+        public void sendTouchTelexBackspace(int sessionId) {
             if (!isCurrentInputView()) return;
             mainHandler.post(() -> {
-                if (!isCurrentInputView() || !isEffectiveTelexMode() || epoch != inputGeneration.get()) return;
+                if (!isCurrentInputView() || !isEffectiveTelexMode()
+                        || !isCurrentTouchSession(sessionId, sessionId)) return;
+                if (hasEditorSelection(getCurrentInputConnection())) {
+                    if (hasActiveComposition()) finishCurrentPreedit();
+                    deleteSelectedOrBackwardChar();
+                    return;
+                }
                 if (pendingTelexDeadAccent != 0) {
                     pendingTelexDeadAccent = 0;
                     return;
                 }
                 if (!handleNativeTelexBackspace()) {
-                    InputConnection connection = getCurrentInputConnection();
-                    if (connection != null) {
-                        connection.deleteSurroundingText(1, 0);
-                    }
+                    deleteSelectedOrBackwardChar();
                 }
             });
         }
 
         @JavascriptInterface
-        public void sendTouchTelexRawEscape(int epoch) {
+        public void sendTouchTelexRawEscape(int sessionId) {
             if (!isCurrentInputView()) return;
             mainHandler.post(() -> {
-                if (!isCurrentInputView() || !isEffectiveTelexMode() || epoch != inputGeneration.get()) return;
+                if (!isCurrentInputView() || !isEffectiveTelexMode()
+                        || !isCurrentTouchSession(sessionId, sessionId)) return;
                 String raw = nativeTelexRaw.text();
                 if (!raw.isEmpty()) {
                     commitNativeTelexResult(raw, " ");
@@ -2398,10 +2493,11 @@ public class V7ImeService extends InputMethodService {
         }
 
         @JavascriptInterface
-        public void sendTouchNormalText(String text, int epoch) {
+        public void sendTouchNormalText(String text, int sessionId) {
             if (!isCurrentInputView() || text == null || text.isEmpty()) return;
             mainHandler.post(() -> {
-                if (!isCurrentInputView() || epoch != inputGeneration.get()) return;
+                if (!isCurrentInputView()
+                        || !isCurrentTouchSession(sessionId, sessionId)) return;
                 if (rawOutlineMode || isV7PloverMode() || isTelexMode()) return;
                 InputConnection connection = getCurrentInputConnection();
                 if (connection != null) {
@@ -2411,20 +2507,13 @@ public class V7ImeService extends InputMethodService {
         }
 
         @JavascriptInterface
-        public void sendTouchNormalBackspace(int epoch) {
+        public void sendTouchNormalBackspace(int sessionId) {
             if (!isCurrentInputView()) return;
             mainHandler.post(() -> {
-                if (!isCurrentInputView() || epoch != inputGeneration.get()) return;
+                if (!isCurrentInputView()
+                        || !isCurrentTouchSession(sessionId, sessionId)) return;
                 if (rawOutlineMode || isV7PloverMode() || isTelexMode()) return;
-                InputConnection connection = getCurrentInputConnection();
-                if (connection != null) {
-                    CharSequence selected = connection.getSelectedText(0);
-                    if (selected != null && selected.length() > 0) {
-                        connection.commitText("", 1);
-                    } else {
-                        connection.deleteSurroundingText(1, 0);
-                    }
-                }
+                deleteSelectedOrBackwardChar();
             });
         }
 
