@@ -135,6 +135,11 @@ interface AndroidImeBridge {
   getTelexRawText?(): string;
   sendTouchNormalText?(text: string, epoch: number): void;
   sendTouchNormalBackspace?(epoch: number): void;
+  executeTouchCommand?(
+    command: string,
+    repeatCount: number,
+    epoch: number,
+  ): void;
   openPloverCommand?(command: string): void;
   performTouchHaptic?(kind: string): void;
 }
@@ -2648,16 +2653,36 @@ function syncAndroidKeyboardHeight(candidateArea: HTMLElement) {
       const suggestion = document.getElementById("plover-suggestion");
       const workbench = document.getElementById("workbench");
       const touchEl = document.getElementById("touch-keyboard");
-      const wbHeight =
-        workbench && getComputedStyle(workbench).display !== "none"
-          ? Math.min(132, Math.max(64, workbench.offsetHeight))
+      const clipVisible = clip && getComputedStyle(clip).display !== "none";
+      const sugVisible =
+        suggestion && getComputedStyle(suggestion).display !== "none";
+      let wbHeight = 0;
+      if (workbench && getComputedStyle(workbench).display !== "none") {
+        // Measure natural content height so a small initial WebView window
+        // never crushes #text-display or clips candidate pills.
+        const wbStyle = getComputedStyle(workbench);
+        const wbPad =
+          parseFloat(wbStyle.paddingTop) + parseFloat(wbStyle.paddingBottom);
+        const display = document.getElementById("text-display");
+        const flow = display?.querySelector<HTMLElement>(".text-display-flow");
+        const displayH = display
+          ? Math.min(46, Math.max(28, (flow?.scrollHeight ?? 26) + 8))
           : 0;
+        const candVisible = getComputedStyle(candidateArea).display !== "none";
+        const candH = candVisible ? candidateArea.scrollHeight : 0;
+        const errEl = document.getElementById("inference-error");
+        const errH = errEl && !errEl.hidden ? errEl.offsetHeight + 4 : 0;
+        const naturalWb = wbPad + displayH + candH + errH + 6;
+        wbHeight = Math.min(118, Math.max(48, naturalWb));
+      }
       const touchHeight =
-        touchEl && !touchEl.hidden ? Math.max(220, touchEl.offsetHeight) : 0;
+        touchEl && !touchEl.hidden
+          ? Math.max(200, touchEl.scrollHeight, touchEl.offsetHeight)
+          : 0;
       return Math.ceil(
-        (toolbar?.offsetHeight ?? 40) +
-          (clip?.offsetHeight ?? 0) +
-          (suggestion?.offsetHeight ?? 0) +
+        (toolbar?.offsetHeight ?? 34) +
+          (clipVisible ? clip.offsetHeight : 0) +
+          (sugVisible ? suggestion.offsetHeight : 0) +
           wbHeight +
           touchHeight,
       );
@@ -2980,6 +3005,12 @@ if (!isDictionaryManagementPage) {
         androidIme?.sendTouchNormalText?.(text, currentTouchSessionId()),
       onNormalBackspace: () =>
         androidIme?.sendTouchNormalBackspace?.(currentTouchSessionId()),
+      onExecuteCommand: (command, repeat) =>
+        androidIme?.executeTouchCommand?.(
+          command,
+          repeat,
+          currentTouchSessionId(),
+        ),
       onClipboard: (slot, copy) => {
         if (copy) void copyClipboardSlot(slot);
         else void pasteClipboardSlot(slot);

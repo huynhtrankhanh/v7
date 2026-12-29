@@ -60,6 +60,7 @@ export interface TouchKeyboardCallbacks {
   onTelexRawEscape(): void;
   onNormalText(text: string): void;
   onNormalBackspace(): void;
+  onExecuteCommand(command: string, repeat: number): void;
   onClipboard(slot: number, copy: boolean): void;
   onOpenPloverCommand(
     command: "lookup" | "add_translation" | "configure",
@@ -321,25 +322,33 @@ const EMILY_TILES: {
 
 const EMILY_NAV_TILES: {
   label: string;
-  pattern: string;
-  variant: 0 | 1 | 2 | 3;
+  command: string;
+  repeatable?: boolean;
 }[] = [
-  { label: "↑", pattern: "RPBG", variant: 0 },
-  { label: "←", pattern: "RPBG", variant: 1 },
-  { label: "→", pattern: "RPBG", variant: 2 },
-  { label: "↓", pattern: "RPBG", variant: 3 },
-  { label: "PgUp", pattern: "FRPBG", variant: 0 },
-  { label: "Home", pattern: "FRPBG", variant: 1 },
-  { label: "End", pattern: "FRPBG", variant: 2 },
-  { label: "PgDn", pattern: "FRPBG", variant: 3 },
-  { label: "Tab", pattern: "FG", variant: 0 },
-  { label: "Bksp", pattern: "FG", variant: 1 },
-  { label: "Del", pattern: "FG", variant: 2 },
-  { label: "Esc", pattern: "FG", variant: 3 },
-  { label: "⏯", pattern: "FRBG", variant: 0 },
-  { label: "⏮", pattern: "FRBG", variant: 1 },
-  { label: "⏭", pattern: "FRBG", variant: 2 },
-  { label: "🔇", pattern: "FRB", variant: 0 },
+  { label: "↑", command: "up" },
+  { label: "←", command: "left" },
+  { label: "→", command: "right" },
+  { label: "↓", command: "down" },
+  { label: "⌃←", command: "word_left" },
+  { label: "⌃→", command: "word_right" },
+  { label: "PgUp", command: "page_up" },
+  { label: "Home", command: "home" },
+  { label: "End", command: "end" },
+  { label: "PgDn", command: "page_down" },
+  { label: "Tab", command: "tab" },
+  { label: "Esc", command: "escape" },
+  { label: "Bksp", command: "backspace", repeatable: true },
+  { label: "Del", command: "delete", repeatable: true },
+  { label: "All", command: "select_all" },
+  { label: "Cut", command: "cut" },
+  { label: "Copy", command: "copy" },
+  { label: "Paste", command: "paste" },
+  { label: "Undo", command: "undo" },
+  { label: "Redo", command: "redo" },
+  { label: "Play", command: "media_play_pause" },
+  { label: "Prev", command: "media_prev" },
+  { label: "Next", command: "media_next" },
+  { label: "Mute", command: "volume_mute" },
 ];
 
 const STENO_LEFT_BANK: { key: string; label: string; tall?: boolean }[] = [
@@ -1198,7 +1207,7 @@ export function mountTouchKeyboard(
       const clipBtn = document.createElement("button");
       clipBtn.type = "button";
       clipBtn.className = `touch-tool-chip${drawer === "clips" ? " active" : ""}`;
-      clipBtn.textContent = "📋";
+      clipBtn.textContent = "Clip";
       clipBtn.setAttribute("aria-label", "Clipboard slots");
       clipBtn.addEventListener("click", () => {
         drawer = drawer === "clips" ? "none" : "clips";
@@ -1548,13 +1557,13 @@ export function mountTouchKeyboard(
       const hints = document.createElement("div");
       hints.className = "touch-pad-hints";
       if (v.syl1.N)
-        hints.innerHTML += `<span class="hint-n">↑${v.syl1.N}</span>`;
+        hints.innerHTML += `<span class="hint-n">↑${v.syl1.N.split("/")[0]}</span>`;
       if (v.syl1.W)
-        hints.innerHTML += `<span class="hint-w">←${v.syl1.W}</span>`;
+        hints.innerHTML += `<span class="hint-w">←${v.syl1.W.split("/")[0]}</span>`;
       if (v.syl1.E)
-        hints.innerHTML += `<span class="hint-e">${v.syl1.E}→</span>`;
+        hints.innerHTML += `<span class="hint-e">${v.syl1.E.split("/")[0]}→</span>`;
       if (v.syl1.S)
-        hints.innerHTML += `<span class="hint-s">↓${v.syl1.S}</span>`;
+        hints.innerHTML += `<span class="hint-s">↓${v.syl1.S.split("/")[0]}</span>`;
       const main = document.createElement("span");
       main.className = "touch-pad-main";
       main.textContent = v.label;
@@ -1723,22 +1732,15 @@ export function mountTouchKeyboard(
         const b = document.createElement("button");
         b.type = "button";
         b.className = "touch-emily-tile";
+        b.dataset.emilyCmd = cmd.command;
         b.textContent = cmd.label;
-        const isDeleteKey = cmd.label === "Bksp" || cmd.label === "Del";
         bindFastTap(
           b,
           (isRepeat) => {
             if (!isRepeat) haptic("tap");
-            callbacks.onChord(
-              buildEmilyStroke({
-                pattern: cmd.pattern,
-                variant: cmd.variant,
-                repeat: emilyRepeat,
-              }),
-              capsLock,
-            );
+            callbacks.onExecuteCommand(cmd.command, isRepeat ? 1 : emilyRepeat);
           },
-          { repeat: isDeleteKey },
+          { repeat: Boolean(cmd.repeatable) },
         );
         grid.appendChild(b);
       }

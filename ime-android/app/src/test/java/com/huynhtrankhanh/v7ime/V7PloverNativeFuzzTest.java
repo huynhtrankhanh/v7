@@ -2746,4 +2746,51 @@ public class V7PloverNativeFuzzTest {
             if (rng.nextInt(4) == 0) cb.run();
         }
     }
+
+    @Test public void emilyComputerShortcutsExecuteNativelyInIme() throws Exception {
+        var service = Robolectric.buildService(Ime.class).create();
+        Ime ime = service.get();
+        WebViewHarness webView = new WebViewHarness(ime);
+        activeWebViewHarness = webView;
+        try {
+            ime.onCreateInputView();
+            Host host = startSuggestionEditor(ime, "hello world", InputType.TYPE_CLASS_TEXT);
+            ShadowLooper.idleMainLooper();
+            Object bridge = webView.bridges.get(webView.currentView);
+            Method getSession = bridge.getClass().getMethod("getEditorSessionId");
+            Method execCmd = bridge.getClass().getMethod("executeTouchCommand", String.class, int.class, int.class);
+            int sessionId = (Integer) getSession.invoke(bridge);
+
+            // Forward delete ('delete') removes char after cursor without writing raw steno text
+            Selection.setSelection(host.editor.getText(), 5); // right before " world"
+            execCmd.invoke(bridge, "delete", 2, sessionId);
+            ShadowLooper.idleMainLooper();
+            assertEquals("helloorld", host.editor.getText().toString());
+
+            // Backspace with repeatCount=2 deletes 2 chars backward
+            execCmd.invoke(bridge, "backspace", 2, sessionId);
+            ShadowLooper.idleMainLooper();
+            assertEquals("helorld", host.editor.getText().toString());
+
+            // Select All + Backspace clears entire editor natively
+            execCmd.invoke(bridge, "select_all", 1, sessionId);
+            ShadowLooper.idleMainLooper();
+            assertEquals(0, Selection.getSelectionStart(host.editor.getText()));
+            assertEquals(host.editor.length(), Selection.getSelectionEnd(host.editor.getText()));
+            execCmd.invoke(bridge, "backspace", 1, sessionId);
+            ShadowLooper.idleMainLooper();
+            assertEquals("", host.editor.getText().toString());
+
+            // Stale sessionId must be rejected cleanly
+            host.editor.setText("safe");
+            Selection.setSelection(host.editor.getText(), 4);
+            execCmd.invoke(bridge, "backspace", 2, sessionId + 99);
+            ShadowLooper.idleMainLooper();
+            assertEquals("safe", host.editor.getText().toString());
+        } finally {
+            webView.closeAll();
+            activeWebViewHarness = null;
+            service.destroy();
+        }
+    }
 }

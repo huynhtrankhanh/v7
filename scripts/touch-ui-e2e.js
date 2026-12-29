@@ -87,6 +87,7 @@ async function run() {
     normalTexts: [],
     normalBackspaces: 0,
     telexBackspaces: 0,
+    executedCommands: [],
     ploverCommands: [],
     touchToggles: [],
     heights: [],
@@ -141,6 +142,7 @@ async function run() {
       else if (kind === "telexBackspace") events.telexBackspaces += 1;
       else if (kind === "normalText") events.normalTexts.push(payload);
       else if (kind === "normalBackspace") events.normalBackspaces += 1;
+      else if (kind === "execCmd") events.executedCommands.push(payload);
       else if (kind === "ploverCmd") events.ploverCommands.push(payload);
       else if (kind === "height") events.heights.push(payload);
       else if (kind === "haptic") events.haptics.push(payload);
@@ -226,6 +228,8 @@ async function run() {
           void window.__hostEvent("normalText", t),
         sendTouchNormalBackspace: (_epoch) =>
           void window.__hostEvent("normalBackspace", 1),
+        executeTouchCommand: (cmd, rep, _epoch) =>
+          void window.__hostEvent("execCmd", { cmd, rep }),
         openPloverCommand: (c) => void window.__hostEvent("ploverCmd", c),
         performTouchHaptic: (k) => void window.__hostEvent("haptic", k),
         setKeyboardHeight: (h) => void window.__hostEvent("height", h),
@@ -451,7 +455,8 @@ async function run() {
       () => document.querySelectorAll(".touch-coda-key").length === 7,
     );
 
-    // 4. Emily Symbols mode -> attach both, repeat 2x, tap '+' -> emits WHAOGS
+    // 4. Emily Symbols mode -> attach both, repeat 2x, tap '+' -> emits WHAOGS,
+    //    AND Emily Nav computer shortcuts execute natively via executeTouchCommand (NOT text chords)!
     await page.click('.touch-mode-pill[data-mode="emily"]');
     await page.waitForFunction(
       () => document.querySelectorAll(".touch-emily-tile").length >= 27,
@@ -464,6 +469,36 @@ async function run() {
         .find((b) => b.textContent === "2×")
         .click();
     });
+    // Switch to Nav tab and execute native computer shortcuts with 2x repeat!
+    await page.evaluate(() => {
+      [...document.querySelectorAll(".touch-mini-btn")]
+        .find((b) => b.textContent === "Nav")
+        .click();
+    });
+    await page.waitForFunction(
+      () => document.querySelectorAll("[data-emily-cmd]").length === 24,
+    );
+    const cmdsBeforeNav = events.commands.length;
+    await page.evaluate(() => {
+      document.querySelector('[data-emily-cmd="left"]').click();
+      document.querySelector('[data-emily-cmd="copy"]').click();
+      document.querySelector('[data-emily-cmd="media_play_pause"]').click();
+      [...document.querySelectorAll(".touch-mini-btn")]
+        .find((b) => b.textContent === "Sym")
+        .click();
+    });
+    await page.waitForFunction(() => true);
+    assert(
+      events.commands.length === cmdsBeforeNav,
+      "Emily Nav computer shortcuts must execute natively, not emit text chords!",
+    );
+    assert(
+      events.executedCommands.some((e) => e.cmd === "left" && e.rep === 2) &&
+        events.executedCommands.some((e) => e.cmd === "copy") &&
+        events.executedCommands.some((e) => e.cmd === "media_play_pause"),
+      `Expected native executeTouchCommand calls, got ${JSON.stringify(events.executedCommands)}`,
+    );
+
     await tapPad(".touch-emily-tile", "+");
     await page.waitForFunction(
       () => document.querySelectorAll(".touch-onset-pad").length === 9,
@@ -471,6 +506,23 @@ async function run() {
     assert(
       events.commands.some((c) => c.type === "chord" && c.stroke === "WHAOGS"),
       "Expected Emily stroke WHAOGS",
+    );
+
+    // Verify #text-display is NEVER crushed to 0px in touch V7 mode!
+    const v7Layout = await page.evaluate(() => ({
+      tdH: document.getElementById("text-display").offsetHeight,
+      wbH: document.getElementById("workbench").offsetHeight,
+      modeBarOverflow:
+        document.querySelector(".touch-mode-bar").scrollWidth -
+        document.querySelector(".touch-mode-bar").clientWidth,
+    }));
+    assert(
+      v7Layout.tdH >= 24 && v7Layout.wbH >= 50,
+      `Expected uncrushed #text-display (>=24px) & #workbench (>=50px), got ${JSON.stringify(v7Layout)}`,
+    );
+    assert(
+      v7Layout.modeBarOverflow <= 2,
+      `Expected mode bar to fit 390px without clipping, overflow=${v7Layout.modeBarOverflow}px`,
     );
 
     // 5. Stripped Plover: verify generous center separation (no finger collision!),

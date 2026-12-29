@@ -6,6 +6,7 @@ import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.content.pm.ApplicationInfo;
 import android.inputmethodservice.InputMethodService;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -205,6 +206,15 @@ public class V7ImeService extends InputMethodService {
             webView.destroy();
         }
         inputContainer = new FrameLayout(this);
+        int initialHeightDp = keyboardVisibilityController.shouldShowTouchUi()
+                ? 360
+                : DEFAULT_KEYBOARD_HEIGHT_DP;
+        int initialHeightPx = dpToPx(initialHeightDp);
+        inputContainer.setLayoutParams(new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                initialHeightPx
+        ));
+        inputContainer.setMinimumHeight(initialHeightPx);
         webView = new ImeWebView();
         int viewGeneration = inputViewOwnership.claim(webView);
         inputViewGeneration = viewGeneration;
@@ -453,6 +463,9 @@ public class V7ImeService extends InputMethodService {
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(true);
         settings.setAllowContentAccess(false);
+        settings.setTextZoom(100);
+        view.setVerticalScrollBarEnabled(false);
+        view.setHorizontalScrollBarEnabled(false);
         view.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageFinished(WebView finishedView, String url) {
@@ -896,6 +909,193 @@ public class V7ImeService extends InputMethodService {
                 new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL, 0));
         connection.sendKeyEvent(
                 new KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL, 0));
+    }
+
+    private void deleteSelectedOrForwardChar() {
+        InputConnection connection = getCurrentInputConnection();
+        if (connection == null) return;
+        if (hasEditorSelection(connection)) {
+            connection.finishComposingText();
+            boolean committed = connection.commitText("", 1);
+            if (!committed || hasEditorSelection(connection)) {
+                long now = SystemClock.uptimeMillis();
+                connection.sendKeyEvent(
+                        new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_FORWARD_DEL, 0));
+                connection.sendKeyEvent(
+                        new KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_FORWARD_DEL, 0));
+            }
+            return;
+        }
+        CharSequence after = connection.getTextAfterCursor(2, 0);
+        if (after != null && after.length() > 0) {
+            boolean deleted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                    ? connection.deleteSurroundingTextInCodePoints(0, 1)
+                    : connection.deleteSurroundingText(0, 1);
+            if (deleted) {
+                return;
+            }
+        }
+        long now = SystemClock.uptimeMillis();
+        connection.sendKeyEvent(
+                new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_FORWARD_DEL, 0));
+        connection.sendKeyEvent(
+                new KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_FORWARD_DEL, 0));
+    }
+
+    private void sendTouchKeyShortcut(int keyCode, int metaState) {
+        if (hasActiveComposition()) finishCurrentPreedit();
+        InputConnection connection = getCurrentInputConnection();
+        if (connection == null) return;
+        long now = SystemClock.uptimeMillis();
+        connection.sendKeyEvent(
+                new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, metaState));
+        connection.sendKeyEvent(
+                new KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0, metaState));
+    }
+
+    private void dispatchMediaKeyShortcut(int keyCode) {
+        AudioManager audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (audio == null) return;
+        long now = SystemClock.uptimeMillis();
+        audio.dispatchMediaKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0));
+        audio.dispatchMediaKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0));
+    }
+
+    private void executeNativeTouchCommand(String command, int repeatCount) {
+        int times = Math.max(1, Math.min(8, repeatCount));
+        switch (command) {
+            case "up":
+                for (int i = 0; i < times; i++) sendTouchKeyShortcut(KeyEvent.KEYCODE_DPAD_UP, 0);
+                break;
+            case "left":
+                for (int i = 0; i < times; i++) sendTouchKeyShortcut(KeyEvent.KEYCODE_DPAD_LEFT, 0);
+                break;
+            case "right":
+                for (int i = 0; i < times; i++) sendTouchKeyShortcut(KeyEvent.KEYCODE_DPAD_RIGHT, 0);
+                break;
+            case "down":
+                for (int i = 0; i < times; i++) sendTouchKeyShortcut(KeyEvent.KEYCODE_DPAD_DOWN, 0);
+                break;
+            case "word_left":
+                for (int i = 0; i < times; i++) {
+                    sendTouchKeyShortcut(KeyEvent.KEYCODE_DPAD_LEFT,
+                            KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON);
+                }
+                break;
+            case "word_right":
+                for (int i = 0; i < times; i++) {
+                    sendTouchKeyShortcut(KeyEvent.KEYCODE_DPAD_RIGHT,
+                            KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON);
+                }
+                break;
+            case "page_up":
+                for (int i = 0; i < times; i++) sendTouchKeyShortcut(KeyEvent.KEYCODE_PAGE_UP, 0);
+                break;
+            case "home":
+                sendTouchKeyShortcut(KeyEvent.KEYCODE_MOVE_HOME, 0);
+                break;
+            case "end":
+                sendTouchKeyShortcut(KeyEvent.KEYCODE_MOVE_END, 0);
+                break;
+            case "page_down":
+                for (int i = 0; i < times; i++) sendTouchKeyShortcut(KeyEvent.KEYCODE_PAGE_DOWN, 0);
+                break;
+            case "tab":
+                for (int i = 0; i < times; i++) sendTouchKeyShortcut(KeyEvent.KEYCODE_TAB, 0);
+                break;
+            case "escape":
+                sendTouchKeyShortcut(KeyEvent.KEYCODE_ESCAPE, 0);
+                break;
+            case "backspace":
+                if (hasActiveComposition()) finishCurrentPreedit();
+                for (int i = 0; i < times; i++) deleteSelectedOrBackwardChar();
+                break;
+            case "delete":
+                if (hasActiveComposition()) finishCurrentPreedit();
+                for (int i = 0; i < times; i++) deleteSelectedOrForwardChar();
+                break;
+            case "select_all": {
+                if (hasActiveComposition()) finishCurrentPreedit();
+                InputConnection c = getCurrentInputConnection();
+                if (c != null && !c.performContextMenuAction(android.R.id.selectAll)) {
+                    ExtractedText full = c.getExtractedText(new ExtractedTextRequest(), 0);
+                    if (full != null && full.text != null) {
+                        c.setSelection(0, full.text.length());
+                    } else {
+                        sendTouchKeyShortcut(KeyEvent.KEYCODE_A,
+                                KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON);
+                    }
+                }
+                break;
+            }
+            case "cut": {
+                if (hasActiveComposition()) finishCurrentPreedit();
+                InputConnection c = getCurrentInputConnection();
+                if (c != null && !c.performContextMenuAction(android.R.id.cut)) {
+                    sendTouchKeyShortcut(KeyEvent.KEYCODE_X,
+                            KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON);
+                }
+                break;
+            }
+            case "copy": {
+                if (hasActiveComposition()) finishCurrentPreedit();
+                InputConnection c = getCurrentInputConnection();
+                if (c != null && !c.performContextMenuAction(android.R.id.copy)) {
+                    sendTouchKeyShortcut(KeyEvent.KEYCODE_C,
+                            KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON);
+                }
+                break;
+            }
+            case "paste": {
+                if (hasActiveComposition()) finishCurrentPreedit();
+                InputConnection c = getCurrentInputConnection();
+                if (c != null && !c.performContextMenuAction(android.R.id.paste)) {
+                    sendTouchKeyShortcut(KeyEvent.KEYCODE_V,
+                            KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON);
+                }
+                break;
+            }
+            case "undo": {
+                if (hasActiveComposition()) finishCurrentPreedit();
+                InputConnection c = getCurrentInputConnection();
+                if (c != null && !c.performContextMenuAction(android.R.id.undo)) {
+                    sendTouchKeyShortcut(KeyEvent.KEYCODE_Z,
+                            KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON);
+                }
+                break;
+            }
+            case "redo": {
+                if (hasActiveComposition()) finishCurrentPreedit();
+                InputConnection c = getCurrentInputConnection();
+                if (c != null && !c.performContextMenuAction(android.R.id.redo)) {
+                    sendTouchKeyShortcut(KeyEvent.KEYCODE_Z,
+                            KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON
+                                    | KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON);
+                }
+                break;
+            }
+            case "media_play_pause":
+                dispatchMediaKeyShortcut(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+                break;
+            case "media_prev":
+                dispatchMediaKeyShortcut(KeyEvent.KEYCODE_MEDIA_PREVIOUS);
+                break;
+            case "media_next":
+                dispatchMediaKeyShortcut(KeyEvent.KEYCODE_MEDIA_NEXT);
+                break;
+            case "volume_mute": {
+                AudioManager audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+                if (audio != null) {
+                    audio.adjustStreamVolume(
+                            AudioManager.STREAM_MUSIC,
+                            AudioManager.ADJUST_TOGGLE_MUTE,
+                            AudioManager.FLAG_SHOW_UI);
+                }
+                break;
+            }
+            default:
+                break;
+        }
     }
 
     private void publishTouchUiState() {
@@ -2518,6 +2718,16 @@ public class V7ImeService extends InputMethodService {
         }
 
         @JavascriptInterface
+        public void executeTouchCommand(String command, int repeatCount, int sessionId) {
+            if (!isCurrentInputView() || command == null || command.isEmpty()) return;
+            mainHandler.post(() -> {
+                if (!isCurrentInputView()
+                        || !isCurrentTouchSession(sessionId, sessionId)) return;
+                executeNativeTouchCommand(command, repeatCount);
+            });
+        }
+
+        @JavascriptInterface
         public void performTouchHaptic(String kind) {
             if (!isCurrentInputView() || kind == null) return;
             final int constant;
@@ -2665,6 +2875,11 @@ public class V7ImeService extends InputMethodService {
                 if (containerParams != null) {
                     containerParams.height = targetHeightPx;
                     inputContainer.setLayoutParams(containerParams);
+                } else {
+                    inputContainer.setLayoutParams(new FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            targetHeightPx
+                    ));
                 }
                 inputContainer.setMinimumHeight(targetHeightPx);
                 ViewGroup.LayoutParams webViewParams = owner.getLayoutParams();
