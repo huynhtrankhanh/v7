@@ -18,6 +18,7 @@ import { assembleSyllable, parseSyllableStroke } from "./syllableStroke";
 import { serializeStrokeKeys } from "./editorCore";
 
 export type TouchSubMode = "v7" | "single" | "emily";
+export type TouchHapticKind = "tap" | "tick" | "release" | "long_press";
 
 export interface TouchViewState {
   epoch: number;
@@ -64,6 +65,7 @@ export interface TouchKeyboardCallbacks {
   onCollapseToHardware(): void;
   onLayoutChanged(): void;
   onShowMessage(text: string): void;
+  onHaptic?(kind: TouchHapticKind): void;
 }
 
 // ---------------------------------------------------------------------------
@@ -506,6 +508,10 @@ export function mountTouchKeyboard(
     haloEl.classList.remove("visible");
   }
 
+  function haptic(kind: TouchHapticKind) {
+    callbacks.onHaptic?.(kind);
+  }
+
   function bindMarkingPad(
     el: HTMLElement,
     haloItems: Record<string, string>,
@@ -533,6 +539,7 @@ export function mountTouchKeyboard(
       curDir = "C";
       haloShown = false;
       el.classList.add("pressed");
+      haptic("tap");
       timer = window.setTimeout(() => {
         haloShown = true;
         showHalo(startX, startY, haloItems, curDir);
@@ -548,6 +555,7 @@ export function mountTouchKeyboard(
       );
       if (nextDir !== curDir) {
         curDir = nextDir;
+        haptic("tick");
         if (haloShown) showHalo(startX, startY, haloItems, curDir);
       }
     });
@@ -590,6 +598,7 @@ export function mountTouchKeyboard(
     const code = `${armedOnset}${vowel}${tone}`;
     armedOnset = "0";
     armedOnsetLabel = "∅";
+    haptic("release");
     if (dictArmCount > 0) {
       if (dictArmCount === 1) {
         dictFirstCode = code;
@@ -633,6 +642,7 @@ export function mountTouchKeyboard(
     }
     syl1 = { onset: "0", onGlide: false, vowel: "", coda: "" };
     if (view.pendingCapitalization) callbacks.onSetPendingCapitalization(false);
+    haptic("release");
     callbacks.onChord(stroke, capsLock);
     render();
   }
@@ -641,6 +651,7 @@ export function mountTouchKeyboard(
     if (keys.size === 0) return;
     const stroke = serializeStrokeKeys(keys);
     if (!stroke) return;
+    haptic("release");
     if (oneShotPlover && !view.rawOutlineMode && !view.ploverEnabled) {
       oneShotPlover = false;
       callbacks.onOneShotPlover(stroke, capsLock);
@@ -682,6 +693,7 @@ export function mountTouchKeyboard(
             lpTimer = null;
             firedLongPress = true;
             oneShotPlover = true;
+            haptic("long_press");
             if (!view.stenoMode) callbacks.onSetInputMode("v7_plover");
             callbacks.onShowMessage("One-Shot Plover (1 stroke → V7)");
             render();
@@ -755,6 +767,7 @@ export function mountTouchKeyboard(
         commitLp = window.setTimeout(() => {
           commitLp = null;
           committedLp = true;
+          haptic("long_press");
           callbacks.onFinishPreedit(true);
         }, 380);
       });
@@ -1381,11 +1394,13 @@ export function mountTouchKeyboard(
       if (!key) return;
       e.preventDefault();
       if (stenoStickyMode) {
+        haptic("tap");
         if (stenoStickyKeys.has(key)) stenoStickyKeys.delete(key);
         else stenoStickyKeys.add(key);
         syncLights();
         return;
       }
+      haptic("tap");
       activeStenoPointers.set(e.pointerId, new Set([key]));
       activeTouchGestures += 1;
       activeGlideChord.add(key);
@@ -1397,6 +1412,7 @@ export function mountTouchKeyboard(
       const el = document.elementFromPoint(e.clientX, e.clientY);
       const key = el?.closest<HTMLElement>("[data-steno]")?.dataset.steno;
       if (key) {
+        if (!activeGlideChord.has(key)) haptic("tick");
         activeStenoPointers.get(e.pointerId)!.add(key);
         activeGlideChord.add(key);
         syncLights();
@@ -1490,6 +1506,7 @@ export function mountTouchKeyboard(
     }
 
     const sendKey = (key: string) => {
+      haptic("tap");
       if (key === "⇧") {
         qwertyShift = !qwertyShift;
         render();

@@ -274,6 +274,7 @@ async function runSeed(browser, url, bundle, seed, steps) {
       sendTouchNormalBackspace: (ep) =>
         void window.__fuzzBridge("epochGuarded", ep),
       openPloverCommand: () => {},
+      performTouchHaptic: () => {},
       setKeyboardHeight: () => {},
       requestPlover: () => {},
       changeInputMethod: () => {},

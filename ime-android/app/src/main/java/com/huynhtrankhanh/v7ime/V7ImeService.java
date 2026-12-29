@@ -15,6 +15,7 @@ import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.SuggestionSpan;
 import android.util.Log;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.View;
@@ -2423,6 +2424,35 @@ public class V7ImeService extends InputMethodService {
                     } else {
                         connection.deleteSurroundingText(1, 0);
                     }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void performTouchHaptic(String kind) {
+            if (!isCurrentInputView() || kind == null) return;
+            final int constant;
+            switch (kind) {
+                case "tap":
+                    constant = HapticFeedbackConstants.KEYBOARD_TAP;
+                    break;
+                case "tick":
+                    constant = HapticFeedbackConstants.CLOCK_TICK;
+                    break;
+                case "release":
+                    constant = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1
+                            ? HapticFeedbackConstants.KEYBOARD_RELEASE
+                            : HapticFeedbackConstants.KEYBOARD_TAP;
+                    break;
+                case "long_press":
+                    constant = HapticFeedbackConstants.LONG_PRESS;
+                    break;
+                default:
+                    return;
+            }
+            owner.post(() -> {
+                if (isCurrentInputView()) {
+                    owner.performHapticFeedback(constant);
                 }
             });
         }

@@ -135,6 +135,7 @@ interface AndroidImeBridge {
   sendTouchNormalText?(text: string, epoch: number): void;
   sendTouchNormalBackspace?(epoch: number): void;
   openPloverCommand?(command: string): void;
+  performTouchHaptic?(kind: string): void;
 }
 
 interface AndroidDictionaryBridge {
@@ -2972,6 +2973,7 @@ if (!isDictionaryManagementPage) {
         if (candidateArea) syncAndroidKeyboardHeight(candidateArea);
       },
       onShowMessage: (text) => androidIme?.showClipboardMessage?.(text),
+      onHaptic: (kind) => androidIme?.performTouchHaptic?.(kind),
     });
   }
   if (sandboxInputEnabled) {

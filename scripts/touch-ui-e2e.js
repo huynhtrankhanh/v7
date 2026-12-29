@@ -89,6 +89,7 @@ async function run() {
     touchToggles: [],
     heights: [],
     finishedPreedits: [],
+    haptics: [],
   };
 
   try {
@@ -136,6 +137,7 @@ async function run() {
       else if (kind === "normalText") events.normalTexts.push(payload);
       else if (kind === "ploverCmd") events.ploverCommands.push(payload);
       else if (kind === "height") events.heights.push(payload);
+      else if (kind === "haptic") events.haptics.push(payload);
       else if (kind === "finishPreedit") events.finishedPreedits.push(payload);
       else if (kind === "setTouch") {
         events.touchToggles.push(payload);
@@ -209,6 +211,7 @@ async function run() {
           void window.__hostEvent("normalText", t),
         sendTouchNormalBackspace: (_epoch) => {},
         openPloverCommand: (c) => void window.__hostEvent("ploverCmd", c),
+        performTouchHaptic: (k) => void window.__hostEvent("haptic", k),
         setKeyboardHeight: (h) => void window.__hostEvent("height", h),
         requestPlover: () => {},
         changeInputMethod: () => {},
@@ -230,8 +233,8 @@ async function run() {
     assert(initState.onsetCount === 9, `Expected 3x3=9 onset pads, got ${initState.onsetCount}`);
     assert(initState.vowelCount === 5, `Expected 5 vowel pads, got ${initState.vowelCount}`);
 
-    // 2. V7 Predictive: tap 'h' + tap 'o' -> ho0 ("hôm"), tap 'n' + tap 'a' -> na0 ("nay"), then D<-2 retroactive merge!
-    const tapPad = async (selector, text) => {
+    // 2. V7 Predictive: tap 'h' + tap 'o' -> ho0 ("hôm"), tap 'n' + flick 'a' NE (sắc) -> verifies tap/tick/release haptics!
+    const tapPad = async (selector, text, dx = 0, dy = 0) => {
       const box = await page.evaluate((sel, txt) => {
         const el = [...document.querySelectorAll(sel)].find(
           (e) => e.querySelector(".touch-pad-main")?.textContent?.trim() === txt,
@@ -243,6 +246,7 @@ async function run() {
       assert(box, `Pad not found: ${selector} "${text}"`);
       await page.mouse.move(box.x, box.y);
       await page.mouse.down();
+      if (dx || dy) await page.mouse.move(box.x + dx, box.y + dy);
       await page.mouse.up();
     };
 
@@ -253,6 +257,15 @@ async function run() {
     await tapPad(".touch-onset-pad", "n");
     await tapPad(".touch-vowel-pad", "a");
     await page.waitForFunction(() => document.getElementById("text-display").textContent.includes("nay"));
+
+    // Verify sector-crossing tick haptic via a real diagonal flick on 'o' (NW = huyền -> 0o2) then undo
+    await tapPad(".touch-vowel-pad", "o", -22, -22);
+    assert(events.haptics.includes("tap"), "Expected tap haptic");
+    assert(events.haptics.includes("tick"), "Expected sector-crossing tick haptic");
+    assert(events.haptics.includes("release"), "Expected commit release haptic");
+    await page.evaluate(() => {
+      [...document.querySelectorAll(".touch-bottom-key")].find((b) => b.textContent.includes("Undo")).click();
+    });
 
     // Click D<-2 retroactive dictionary merge
     await page.evaluate(() => {
