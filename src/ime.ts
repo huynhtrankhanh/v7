@@ -2519,7 +2519,9 @@ window.handleAndroidTouchUiChanged = (
 window.handleAndroidTelexRawChanged = (rawText) => {
   androidTelexRawText = rawText || "";
   if (androidTouchUiVisible && androidTelexModeEnabled) {
-    updateDisplay();
+    // Update the Telex raw indicator in place without rebuilding the DOM or
+    // re-running keyboard height IPC on every single keystroke.
+    touchKeyboardUi?.update({ telexRaw: androidTelexRawText });
   }
 };
 

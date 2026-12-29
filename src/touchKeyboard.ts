@@ -505,20 +505,38 @@ export function mountTouchKeyboard(
     }
   >();
   let activeGlideChord = new Set<string>();
-  let qwertyShift = false;
-  let qwertyCapsLock = false;
-  let lastQwertyShiftTapMs = 0;
+  // 2-level Shift for QWERTY (Telex & ABC): 0=off, 1=temp capitalize, 2=sticky capitalize
+  let qwertyShiftLevel: 0 | 1 | 2 = 0;
   let lastNormalChar = "";
   let lastNormalSpaceMs = 0;
   let qwertySymbols = false;
   let drawer: "none" | "clips" | "caps" = "none";
-  let lastShiftTapMs = 0;
   const activeTouchPointers = new Map<number, number>();
   let touchPointerSeq = 0;
   const activeGestureCleanups = new Set<() => void>();
   const pointerStarters = new WeakMap<HTMLElement, (e: PointerEvent) => void>();
   let pendingRender = false;
   let lastRenderedMode: string | null = null;
+  let lastRenderedStructureKey: string | null = null;
+
+  function structureKey(mode: string): string {
+    return [
+      mode,
+      view.rawOutlineMode ? "1" : "0",
+      view.hardwareKeyboardConnected ? "1" : "0",
+      view.telexReady ? "1" : "0",
+      oneShotPlover ? "1" : "0",
+      qwertySymbols ? "1" : "0",
+      stenoStickyMode ? "1" : "0",
+      emilyNavTab ? "1" : "0",
+      emilyLocked ? "1" : "0",
+      emilyAttach,
+      String(emilyRepeat),
+      view.piecemealCursorIndex !== null ? "pm" : "no-pm",
+      drawer,
+      drawer === "clips" ? JSON.stringify(view.slots) : "",
+    ].join("|");
+  }
 
   function markTouchPointerDown(pointerId: number) {
     activeTouchPointers.set(pointerId, ++touchPointerSeq);
@@ -557,8 +575,41 @@ export function mountTouchKeyboard(
   window.addEventListener("blur", onWindowBlur);
 
   function syncInPlaceVisuals() {
-    // Update lightweight armed/status highlights in-place so dual-thumb
-    // typing NEVER destroys the DOM while the opposite thumb is still down.
+    // Update lightweight armed/status/case highlights in-place so rapid typing
+    // (especially Telex double-taps & V7 dual-thumb overlap) NEVER destroys
+    // the keyboard DOM.
+    const mode = activeMajorMode();
+
+    const telexRawEl = container.querySelector<HTMLElement>("[data-telex-raw]");
+    if (telexRawEl) {
+      telexRawEl.textContent = view.telexReady
+        ? `Telex raw: ${view.telexRaw || '""'}`
+        : "Telex unavailable — Latin fallback";
+    }
+
+    if (mode === "telex" || mode === "normal") {
+      const upper = qwertyShiftLevel > 0;
+      const sticky = qwertyShiftLevel === 2;
+      container
+        .querySelectorAll<HTMLButtonElement>(".touch-q-key[data-q-key]")
+        .forEach((btn) => {
+          const k = btn.dataset.qKey || "";
+          if (k === "⇧") {
+            btn.classList.toggle("active", qwertyShiftLevel === 1);
+            btn.classList.toggle("active-sticky", sticky);
+            btn.textContent = sticky ? "⇪" : "⇧";
+          } else if (/^[a-z]$/.test(k)) {
+            const label = upper ? k.toUpperCase() : k;
+            const first = btn.firstChild;
+            if (first && first.nodeType === Node.TEXT_NODE) {
+              first.textContent = label;
+            } else {
+              btn.textContent = label;
+            }
+          }
+        });
+    }
+
     const v7Status = container.querySelector<HTMLElement>("[data-v7-status]");
     if (v7Status) {
       const dictTag =
@@ -569,7 +620,22 @@ export function mountTouchKeyboard(
             : "";
       v7Status.textContent = `Onset: ${armedOnsetLabel}${dictTag}`;
     }
-    const mode = activeMajorMode();
+    const v7Dict = container.querySelector<HTMLButtonElement>("[data-v7-dict]");
+    if (v7Dict) {
+      v7Dict.classList.toggle("active-dict", dictArmCount > 0);
+      v7Dict.textContent = dictLocked ? "D🔒" : "D";
+    }
+    container
+      .querySelectorAll<HTMLButtonElement>("[data-v7-cap]")
+      .forEach((capEl) => {
+        capEl.classList.toggle(
+          "active-cap",
+          capsLock || view.pendingCapitalization,
+        );
+        capEl.classList.toggle("sticky", capsLock);
+        capEl.textContent = capsLock ? "⇪" : "⇧";
+      });
+
     if (mode === "v7" || mode === "single") {
       const targetOnset = mode === "single" ? syl1.onset : armedOnset;
       container
@@ -609,6 +675,19 @@ export function mountTouchKeyboard(
             : false;
           pad.classList.toggle("armed", active);
         });
+      const stopOk = ["m", "n", "ng", "nh"].includes(syl1.coda);
+      container
+        .querySelectorAll<HTMLButtonElement>(".touch-coda-key[data-coda]")
+        .forEach((btn) => {
+          const cid = btn.dataset.coda || "";
+          const active = cid === "glide" ? syl1.onGlide : syl1.coda === cid;
+          btn.classList.toggle("active", active);
+        });
+      container
+        .querySelectorAll<HTMLButtonElement>(".touch-tone-btn[data-stop-only]")
+        .forEach((btn) => {
+          btn.disabled = !stopOk;
+        });
     }
   }
 
@@ -642,7 +721,10 @@ export function mountTouchKeyboard(
     onActivate: (isRepeat?: boolean) => void,
     options?: { repeat?: boolean },
   ) {
-    let handledPointerDown = false;
+    // Suppress delayed synthetic clicks from Android WebView across rapid
+    // double-taps (e.g. Telex aa->â, oo->ô, dd->đ) so click #1 cannot clear
+    // a boolean flag and let click #2 replay a third keystroke!
+    let suppressClicksUntilMs = 0;
     let activePointerId: number | null = null;
     let repeatTimer: number | null = null;
     let repeatCount = 0;
@@ -678,6 +760,10 @@ export function mountTouchKeyboard(
 
     const onWinEnd = (e: PointerEvent) => {
       if (e.pointerId !== activePointerId) return;
+      suppressClicksUntilMs = Math.max(
+        suppressClicksUntilMs,
+        performance.now() + 700,
+      );
       stopRepeat();
       activeTouchPointers.delete(e.pointerId);
       flushPendingRender();
@@ -686,7 +772,7 @@ export function mountTouchKeyboard(
     const startTap = (e: PointerEvent) => {
       if ((el as HTMLButtonElement).disabled) return;
       e.preventDefault();
-      handledPointerDown = true;
+      suppressClicksUntilMs = performance.now() + 700;
       if (activePointerId !== null) {
         activeTouchPointers.delete(activePointerId);
         stopRepeat();
@@ -713,8 +799,7 @@ export function mountTouchKeyboard(
       if (e.pointerId === activePointerId) onWinEnd(e);
     });
     el.addEventListener("click", (e) => {
-      if (handledPointerDown) {
-        handledPointerDown = false;
+      if (performance.now() < suppressClicksUntilMs) {
         e.preventDefault();
         return;
       }
@@ -937,6 +1022,25 @@ export function mountTouchKeyboard(
     return subMode;
   }
 
+  // 2-level Shift cycle for V7 & 1-Syl: 0 (off) -> 1 (temp cap) -> 2 (sticky cap) -> 0
+  function cycleV7Shift() {
+    if (capsLock) {
+      capsLock = false;
+      if (view.pendingCapitalization) {
+        view = { ...view, pendingCapitalization: false };
+        callbacks.onSetPendingCapitalization(false);
+      }
+    } else if (view.pendingCapitalization) {
+      capsLock = true;
+      view = { ...view, pendingCapitalization: false };
+      callbacks.onSetPendingCapitalization(false);
+    } else {
+      view = { ...view, pendingCapitalization: true };
+      callbacks.onSetPendingCapitalization(true);
+    }
+    syncInPlaceVisuals();
+  }
+
   function emitV7Syllable(vowel: string, tone: number) {
     const code = `${armedOnset}${vowel}${tone}`;
     armedOnset = "0";
@@ -946,7 +1050,7 @@ export function mountTouchKeyboard(
       if (dictArmCount === 1) {
         dictFirstCode = code;
         dictArmCount = 2;
-        scheduleRender();
+        syncInPlaceVisuals();
         return;
       }
       const pairCode = `${dictFirstCode}${code}`;
@@ -958,7 +1062,7 @@ export function mountTouchKeyboard(
         capsLock,
         view.pendingCapitalization,
       );
-      scheduleRender();
+      syncInPlaceVisuals();
       return;
     }
     callbacks.onV7Code(
@@ -967,7 +1071,7 @@ export function mountTouchKeyboard(
       capsLock,
       view.pendingCapitalization,
     );
-    scheduleRender();
+    syncInPlaceVisuals();
   }
 
   function commitSingleSyllable(tone: number) {
@@ -987,7 +1091,7 @@ export function mountTouchKeyboard(
     if (view.pendingCapitalization) callbacks.onSetPendingCapitalization(false);
     haptic("release");
     callbacks.onChord(stroke, capsLock);
-    scheduleRender();
+    syncInPlaceVisuals();
   }
 
   function fireStenoStroke(keys: Set<string>) {
@@ -1242,6 +1346,7 @@ export function mountTouchKeyboard(
 
     const dictBtn = document.createElement("button");
     dictBtn.type = "button";
+    dictBtn.dataset.v7Dict = "1";
     dictBtn.className = dictArmCount > 0 ? "active-dict" : "";
     dictBtn.textContent = dictLocked ? "D🔒" : "D";
     dictBtn.title = "Arm 2-syllable Dictionary Mode (tap twice to lock)";
@@ -1254,28 +1359,19 @@ export function mountTouchKeyboard(
         dictArmCount = 0;
         dictFirstCode = null;
       }
-      scheduleRender();
+      syncInPlaceVisuals();
     });
 
     const capBtn = document.createElement("button");
     capBtn.type = "button";
+    capBtn.dataset.v7Cap = "1";
     capBtn.className =
-      capsLock || view.pendingCapitalization ? "active-cap" : "";
-    capBtn.textContent = capsLock ? "CAPS" : "⇧";
+      `${capsLock || view.pendingCapitalization ? "active-cap" : ""}${capsLock ? " sticky" : ""}`.trim();
+    capBtn.textContent = capsLock ? "⇪" : "⇧";
+    capBtn.title = "Shift: tap once = temp cap, tap twice = sticky cap";
     bindFastTap(capBtn, () => {
       haptic("tap");
-      const now = performance.now();
-      if (now - lastShiftTapMs < 320) {
-        capsLock = !capsLock;
-        if (view.pendingCapitalization)
-          callbacks.onSetPendingCapitalization(false);
-      } else if (capsLock) {
-        capsLock = false;
-      } else {
-        callbacks.onSetPendingCapitalization(!view.pendingCapitalization);
-      }
-      lastShiftTapMs = now;
-      scheduleRender();
+      cycleV7Shift();
     });
 
     const retroDictBtn = document.createElement("button");
@@ -1339,7 +1435,7 @@ export function mountTouchKeyboard(
           if (dictArmCount === 2 && dictFirstCode) {
             dictFirstCode = null;
             dictArmCount = dictLocked ? 1 : 0;
-            scheduleRender();
+            syncInPlaceVisuals();
             return;
           }
           callbacks.onChord("*", capsLock);
@@ -1411,6 +1507,7 @@ export function mountTouchKeyboard(
     for (const c of CODA_BAR_ITEMS) {
       const b = document.createElement("button");
       b.type = "button";
+      b.dataset.coda = c.id;
       const active = c.id === "glide" ? syl1.onGlide : syl1.coda === c.id;
       b.className = `touch-coda-key${active ? " active" : ""}`;
       b.textContent = c.label;
@@ -1418,7 +1515,7 @@ export function mountTouchKeyboard(
         haptic("tap");
         if (c.id === "glide") syl1.onGlide = !syl1.onGlide;
         else syl1.coda = syl1.coda === c.id ? "" : c.id;
-        scheduleRender();
+        syncInPlaceVisuals();
       });
       codaBar.appendChild(b);
     }
@@ -1432,7 +1529,7 @@ export function mountTouchKeyboard(
       renderOnset3x3(syl1.onset, (code) => {
         syl1.onset = code;
         if (code === "w") syl1.onGlide = true;
-        scheduleRender();
+        syncInPlaceVisuals();
       }),
     );
 
@@ -1464,7 +1561,7 @@ export function mountTouchKeyboard(
       }
       bindMarkingPad(pad, halo, (dir) => {
         syl1.vowel = halo[dir] ?? v.syl1.C ?? v.code;
-        scheduleRender();
+        syncInPlaceVisuals();
       });
       vowels.appendChild(pad);
     }
@@ -1491,12 +1588,14 @@ export function mountTouchKeyboard(
       );
       return b;
     };
+    const sylCapBtn = mkSmall(
+      capsLock ? "⇪" : "⇧",
+      () => cycleV7Shift(),
+      `${capsLock || view.pendingCapitalization ? "active-cap" : ""}${capsLock ? " sticky" : ""}`.trim(),
+    );
+    sylCapBtn.dataset.v7Cap = "1";
     util.append(
-      mkSmall(
-        capsLock ? "CAPS" : "⇧",
-        () => callbacks.onSetPendingCapitalization(!view.pendingCapitalization),
-        capsLock || view.pendingCapitalization ? "active-cap" : "",
-      ),
+      sylCapBtn,
       mkSmall("*", () => callbacks.onChord("*", capsLock), "", true),
       mkSmall("␣", () => {
         if (syl1.vowel) commitSingleSyllable(0);
@@ -1521,7 +1620,10 @@ export function mountTouchKeyboard(
       b.type = "button";
       b.className = "touch-tone-btn";
       b.textContent = item.label;
-      if (item.stopOnly && !stopOk) b.disabled = true;
+      if (item.stopOnly) {
+        b.dataset.stopOnly = "1";
+        if (!stopOk) b.disabled = true;
+      }
       bindFastTap(b, () => commitSingleSyllable(item.t));
       toneStrip.appendChild(b);
     }
@@ -2037,6 +2139,7 @@ export function mountTouchKeyboard(
       const status = document.createElement("div");
       status.className = `touch-sub-status${view.telexReady ? "" : " degraded"}`;
       const lbl = document.createElement("span");
+      lbl.dataset.telexRaw = "1";
       lbl.textContent = view.telexReady
         ? `Telex raw: ${view.telexRaw || '""'}`
         : "Telex unavailable — Latin fallback";
@@ -2074,18 +2177,10 @@ export function mountTouchKeyboard(
     const sendKey = (key: string, isRepeat = false) => {
       if (!isRepeat) haptic("tap");
       if (key === "⇧") {
-        const now = performance.now();
-        if (qwertyCapsLock) {
-          qwertyCapsLock = false;
-          qwertyShift = false;
-        } else if (qwertyShift && now - lastQwertyShiftTapMs < 340) {
-          qwertyCapsLock = true;
-          qwertyShift = true;
-        } else {
-          qwertyShift = !qwertyShift;
-        }
-        lastQwertyShiftTapMs = now;
-        scheduleRender();
+        // 2-level Shift: 0 (off) -> 1 (temp capitalize) -> 2 (sticky capitalize) -> 0
+        qwertyShiftLevel =
+          qwertyShiftLevel === 0 ? 1 : qwertyShiftLevel === 1 ? 2 : 0;
+        syncInPlaceVisuals();
         return;
       }
       if (key === "?123" || key === "ABC") {
@@ -2122,11 +2217,11 @@ export function mountTouchKeyboard(
         callbacks.onNormalText(" ");
         return;
       }
-      const upper = qwertyShift || qwertyCapsLock;
+      const upper = qwertyShiftLevel > 0;
       const ch = upper && /^[a-z]$/.test(key) ? key.toUpperCase() : key;
-      if (qwertyShift && !qwertyCapsLock) {
-        qwertyShift = false;
-        scheduleRender();
+      if (qwertyShiftLevel === 1) {
+        qwertyShiftLevel = 0;
+        syncInPlaceVisuals();
       }
       if (isTelex) {
         callbacks.onTelexKey(ch);
@@ -2143,15 +2238,26 @@ export function mountTouchKeyboard(
       for (const k of row) {
         const b = document.createElement("button");
         b.type = "button";
+        b.dataset.qKey = k;
         const wide = k === "⇧" || k === "⌫" || k === "ABC";
-        const shiftActive = k === "⇧" && (qwertyShift || qwertyCapsLock);
-        b.className = `touch-q-key${wide ? " wide" : ""}${shiftActive ? " active" : ""}`;
-        b.textContent =
-          k === "⇧" && qwertyCapsLock
-            ? "⇪"
-            : (qwertyShift || qwertyCapsLock) && /^[a-z]$/.test(k)
-              ? k.toUpperCase()
-              : k;
+        const shiftClass =
+          k === "⇧"
+            ? qwertyShiftLevel === 2
+              ? " active-sticky"
+              : qwertyShiftLevel === 1
+                ? " active"
+                : ""
+            : "";
+        b.className = `touch-q-key${wide ? " wide" : ""}${shiftClass}`;
+        b.appendChild(
+          document.createTextNode(
+            k === "⇧" && qwertyShiftLevel === 2
+              ? "⇪"
+              : qwertyShiftLevel > 0 && /^[a-z]$/.test(k)
+                ? k.toUpperCase()
+                : k,
+          ),
+        );
         if (isTelex && !qwertySymbols && TELEX_SUBS[k]) {
           const sub = document.createElement("span");
           sub.className = "touch-q-sub";
@@ -2269,10 +2375,12 @@ export function mountTouchKeyboard(
     if (!view.visible) {
       hideHalo();
       lastRenderedMode = null;
+      lastRenderedStructureKey = null;
       return;
     }
     const mode = activeMajorMode();
     lastRenderedMode = mode;
+    lastRenderedStructureKey = structureKey(mode);
     container.replaceChildren();
     if (!view.rawOutlineMode) {
       container.appendChild(renderModeBar());
@@ -2311,8 +2419,7 @@ export function mountTouchKeyboard(
         if (!dictLocked) dictArmCount = 0;
         syl1 = { onset: "0", onGlide: false, vowel: "", coda: "" };
         oneShotPlover = false;
-        qwertyShift = false;
-        qwertyCapsLock = false;
+        qwertyShiftLevel = 0;
         lastNormalChar = "";
         drawer = "none";
         activeStenoPointers.clear();
@@ -2332,6 +2439,18 @@ export function mountTouchKeyboard(
         return;
       }
       const nextMode = activeMajorMode();
+      const nextStructureKey = structureKey(nextMode);
+      // If the structural layout is unchanged (e.g. Telex raw text, V7 snapshot,
+      // pending capitalization, or composition change in the same mode), update
+      // in place with ZERO container.replaceChildren() DOM teardown!
+      if (
+        prevVisible &&
+        !epochChanged &&
+        nextStructureKey === lastRenderedStructureKey
+      ) {
+        syncInPlaceVisuals();
+        return;
+      }
       // Do not tear down the DOM under an active thumb flick or steno glide
       // when a delayed async Plover/inference snapshot arrives in the same mode.
       if (
@@ -2341,6 +2460,7 @@ export function mountTouchKeyboard(
         nextMode === lastRenderedMode
       ) {
         pendingRender = true;
+        syncInPlaceVisuals();
         return;
       }
       render();

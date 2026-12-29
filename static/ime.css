@@ -988,6 +988,12 @@ body.touch-ui-active .piecemeal-token {
 }
 
 .touch-util-2x2 button.active-cap {
+  background: rgba(134, 239, 172, 0.16);
+  border-color: var(--ime-accent);
+  color: var(--ime-accent);
+}
+
+.touch-util-2x2 button.active-cap.sticky {
   background: var(--ime-accent);
   border-color: var(--ime-accent);
   color: var(--ime-accent-ink);
@@ -1279,8 +1285,15 @@ body.touch-ui-active .piecemeal-token {
 }
 
 .touch-q-key.active {
+  background: rgba(134, 239, 172, 0.16);
   border-color: var(--ime-accent);
   color: var(--ime-accent);
+}
+
+.touch-q-key.active-sticky {
+  background: var(--ime-accent);
+  border-color: var(--ime-accent);
+  color: var(--ime-accent-ink);
 }
 
 .touch-q-sub {

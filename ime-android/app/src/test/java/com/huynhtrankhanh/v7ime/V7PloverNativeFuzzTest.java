@@ -2601,4 +2601,149 @@ public class V7PloverNativeFuzzTest {
             service.destroy();
         }
     }
+
+    @Test public void touchTelexDifferentialHostileEditorFuzz() throws Exception {
+        int seeds = Integer.getInteger("v7.touch.telex.fuzz.seeds", 25);
+        int steps = Integer.getInteger("v7.touch.telex.fuzz.steps", 65);
+        String[] words = {
+            "tieengs", "ddwowngf", "nguoif", "hoom", "khoong",
+            "vieetj", "trwowngf", "chuongw", "nhaans", "baans",
+            "tooi", "muwa", "ngayf", "ddi", "[", "]"
+        };
+
+        for (int seed = 1; seed <= seeds; seed++) {
+            // Generate a deterministic action script for this seed
+            Random gen = new Random(0x7E1E_0000L + seed);
+            List<String[]> script = new ArrayList<>();
+            for (int step = 0; step < steps; step++) {
+                int kind = gen.nextInt(10);
+                if (kind < 5) {
+                    String w = words[gen.nextInt(words.length)];
+                    if (gen.nextInt(4) == 0 && Character.isLetter(w.charAt(0))) {
+                        w = Character.toUpperCase(w.charAt(0)) + w.substring(1);
+                    }
+                    script.add(new String[] { "word", w, gen.nextInt(5) < 4 ? " " : "" });
+                } else if (kind < 8) {
+                    script.add(new String[] { "bs", String.valueOf(1 + gen.nextInt(5)) });
+                } else if (kind == 8) {
+                    script.add(new String[] { "select", String.valueOf(gen.nextInt(100)), String.valueOf(gen.nextInt(100)) });
+                } else {
+                    script.add(new String[] { gen.nextBoolean() ? "rawEsc" : "enter" });
+                }
+            }
+
+            // Run 1: Clean synchronous host (reference behavior)
+            String cleanText = runTouchTelexScript(seed, script, false);
+            // Run 2: Hostile Android editor (delayed/reordered/duplicated onUpdateSelection,
+            // omitBounds, partialExtraction, extractionUnavailable, reentrant callbacks!)
+            String hostileText = runTouchTelexScript(seed, script, true);
+
+            assertEquals("Seed " + seed + " hostile Telex touch diverged from clean reference",
+                    cleanText, hostileText);
+        }
+    }
+
+    private String runTouchTelexScript(int seed, List<String[]> script, boolean hostile) throws Exception {
+        Random rng = new Random(0xC0DE_0000L + seed);
+        var service = Robolectric.buildService(Ime.class).create();
+        Ime ime = service.get();
+        WebViewHarness webView = new WebViewHarness(ime);
+        activeWebViewHarness = webView;
+        try {
+            ime.onCreateInputView();
+            Host host = startSuggestionEditor(ime, "xin ", InputType.TYPE_CLASS_TEXT);
+            ShadowLooper.idleMainLooper();
+            Object bridge = webView.bridges.get(webView.currentView);
+            Method getSession = bridge.getClass().getMethod("getEditorSessionId");
+            Method setMode = bridge.getClass().getMethod("setInputMode", String.class, int.class);
+            Method telexKey = bridge.getClass().getMethod("sendTouchTelexKey", String.class, int.class);
+            Method telexBs = bridge.getClass().getMethod("sendTouchTelexBackspace", int.class);
+            Method telexEsc = bridge.getClass().getMethod("sendTouchTelexRawEscape", int.class);
+            Method touchEnter = bridge.getClass().getMethod("sendTouchEnter", int.class);
+
+            int sessionId = (Integer) getSession.invoke(bridge);
+            setMode.invoke(bridge, "telex", sessionId);
+            ShadowLooper.idleMainLooper();
+            while (!host.selections.isEmpty()) host.selections.remove(0).run();
+
+            for (String[] action : script) {
+                if (hostile) {
+                    host.omitBounds = rng.nextBoolean();
+                    host.partialExtraction = rng.nextBoolean();
+                    host.extractionUnavailable = rng.nextInt(4) == 0;
+                    host.reentrant = rng.nextInt(5) == 0;
+                }
+                switch (action[0]) {
+                    case "word": {
+                        String w = action[1];
+                        for (int i = 0; i < w.length(); i++) {
+                            telexKey.invoke(bridge, String.valueOf(w.charAt(i)), sessionId);
+                            ShadowLooper.idleMainLooper();
+                            drainSelections(host, hostile, rng);
+                        }
+                        if (!action[2].isEmpty()) {
+                            telexKey.invoke(bridge, action[2], sessionId);
+                            ShadowLooper.idleMainLooper();
+                            drainSelections(host, hostile, rng);
+                        }
+                        break;
+                    }
+                    case "bs": {
+                        int n = Integer.parseInt(action[1]);
+                        for (int i = 0; i < n; i++) {
+                            telexBs.invoke(bridge, sessionId);
+                            ShadowLooper.idleMainLooper();
+                            drainSelections(host, hostile, rng);
+                        }
+                        break;
+                    }
+                    case "select": {
+                        // Drain pending own selection notifications before user drags a new selection
+                        while (!host.selections.isEmpty()) host.selections.remove(0).run();
+                        int len = host.editor.length();
+                        if (len > 0) {
+                            int a = Integer.parseInt(action[1]) % (len + 1);
+                            int b = Integer.parseInt(action[2]) % (len + 1);
+                            int oldS = Selection.getSelectionStart(host.editor.getText());
+                            int oldE = Selection.getSelectionEnd(host.editor.getText());
+                            Selection.setSelection(host.editor.getText(), a, b);
+                            ime.onUpdateSelection(oldS, oldE, a, b, -1, -1);
+                            ShadowLooper.idleMainLooper();
+                        }
+                        break;
+                    }
+                    case "rawEsc":
+                        telexEsc.invoke(bridge, sessionId);
+                        ShadowLooper.idleMainLooper();
+                        drainSelections(host, hostile, rng);
+                        break;
+                    case "enter":
+                        touchEnter.invoke(bridge, sessionId);
+                        ShadowLooper.idleMainLooper();
+                        drainSelections(host, hostile, rng);
+                        break;
+                }
+            }
+            while (!host.selections.isEmpty()) host.selections.remove(0).run();
+            ShadowLooper.idleMainLooper();
+            return host.editor.getText().toString();
+        } finally {
+            webView.closeAll();
+            activeWebViewHarness = null;
+            service.destroy();
+        }
+    }
+
+    private static void drainSelections(Host host, boolean hostile, Random rng) {
+        if (!hostile) {
+            while (!host.selections.isEmpty()) host.selections.remove(0).run();
+            return;
+        }
+        // Hostile schedule: randomly delay, reorder, or duplicate selection callbacks!
+        if (!host.selections.isEmpty() && rng.nextBoolean()) {
+            Runnable cb = host.selections.remove(rng.nextInt(host.selections.size()));
+            cb.run();
+            if (rng.nextInt(4) == 0) cb.run();
+        }
+    }
 }

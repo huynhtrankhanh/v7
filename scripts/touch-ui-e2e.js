@@ -694,7 +694,7 @@ async function run() {
       window.handleAndroidEditorModeChanged(false, false);
     });
 
-    // 6. Telex & Normal modes
+    // 6. Telex & Normal modes: verify ZERO DOM teardown on Telex typing/Shift + double-tap click immunity!
     await page.click('.touch-mode-pill[data-mode="telex"]');
     await page.waitForFunction(
       () =>
@@ -704,6 +704,83 @@ async function run() {
       [...document.querySelectorAll(".touch-telex-extras button")][0].click();
     });
     assert(events.telexKeys.includes("["), "Expected Telex '[' shortcut key");
+
+    // Fast double-tap 'o' ('oo' -> 'ô') with interleaved delayed Android WebView click events +
+    // handleAndroidTelexRawChanged arriving mid-word -> MUST emit exactly 2 'o's (NEVER 3!) and 0 DOM rebuilds!
+    const telexLenBeforeDouble = events.telexKeys.length;
+    const telexRebuilds = await page.evaluate(() => {
+      let rebuilds = 0;
+      const tk = document.getElementById("touch-keyboard");
+      const orig = tk.replaceChildren.bind(tk);
+      tk.replaceChildren = (...a) => {
+        rebuilds += 1;
+        return orig(...a);
+      };
+      const oBtn = document.querySelector('.touch-q-key[data-q-key="o"]');
+      const r = oBtn.getBoundingClientRect();
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      // Tap 1 down & up
+      oBtn.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerId: 61,
+          clientX: cx,
+          clientY: cy,
+        }),
+      );
+      oBtn.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          pointerId: 61,
+          clientX: cx,
+          clientY: cy,
+        }),
+      );
+      // Native raw update arrives between tap 1 and tap 2!
+      window.handleAndroidTelexRawChanged("o");
+      // Tap 2 down BEFORE delayed Android WebView click #1 arrives!
+      oBtn.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerId: 62,
+          clientX: cx,
+          clientY: cy,
+        }),
+      );
+      oBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      oBtn.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          pointerId: 62,
+          clientX: cx,
+          clientY: cy,
+        }),
+      );
+      oBtn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      window.handleAndroidTelexRawChanged("oo");
+      tk.replaceChildren = orig;
+      return {
+        rebuilds,
+        rawText: document.querySelector("[data-telex-raw]")?.textContent || "",
+      };
+    });
+    await page.waitForFunction(() => true);
+    const doubleOKeys = events.telexKeys.slice(telexLenBeforeDouble);
+    assert(
+      doubleOKeys.length === 2 &&
+        doubleOKeys[0] === "o" &&
+        doubleOKeys[1] === "o",
+      `Expected exact double-tap ['o','o'] without click replay, got ${JSON.stringify(doubleOKeys)}`,
+    );
+    assert(
+      telexRebuilds.rebuilds === 0,
+      `Expected 0 DOM rebuilds during Telex typing, got ${telexRebuilds.rebuilds}`,
+    );
+    assert(
+      telexRebuilds.rawText.includes("oo"),
+      `Expected in-place [data-telex-raw] update to show 'oo', got ${telexRebuilds.rawText}`,
+    );
 
     await page.click('.touch-mode-pill[data-mode="normal"]');
     await page.waitForFunction(
@@ -771,14 +848,13 @@ async function run() {
       "Expected double-tap Space in Normal mode to emit '. '",
     );
 
-    // Standard keyboard feature: double-tap Shift -> Caps Lock (⇪) keeps letters uppercase!
+    // Two-level Shift (0 -> 1 temp -> 2 sticky -> 0, NO timing window required!):
+    const normalLenBeforeShift = events.normalTexts.length;
     await page.evaluate(() => {
-      const tapShift = (pid) => {
-        const shBtn = [...document.querySelectorAll(".touch-q-key")].find(
-          (b) => b.textContent === "⇧" || b.textContent === "⇪",
-        );
-        const r = shBtn.getBoundingClientRect();
-        shBtn.dispatchEvent(
+      const tapKey = (qKey, pid) => {
+        const el = document.querySelector(`.touch-q-key[data-q-key="${qKey}"]`);
+        const r = el.getBoundingClientRect();
+        el.dispatchEvent(
           new PointerEvent("pointerdown", {
             bubbles: true,
             pointerId: pid,
@@ -786,7 +862,7 @@ async function run() {
             clientY: r.top + 5,
           }),
         );
-        shBtn.dispatchEvent(
+        el.dispatchEvent(
           new PointerEvent("pointerup", {
             bubbles: true,
             pointerId: pid,
@@ -795,53 +871,23 @@ async function run() {
           }),
         );
       };
-      tapShift(44);
-      tapShift(45);
-      const bBtn = [...document.querySelectorAll(".touch-q-key")].find(
-        (b) => b.textContent === "B",
-      );
-      const cBtn = [...document.querySelectorAll(".touch-q-key")].find(
-        (b) => b.textContent === "C",
-      );
-      const br = bBtn.getBoundingClientRect();
-      const cr = cBtn.getBoundingClientRect();
-      bBtn.dispatchEvent(
-        new PointerEvent("pointerdown", {
-          bubbles: true,
-          pointerId: 46,
-          clientX: br.left + 5,
-          clientY: br.top + 5,
-        }),
-      );
-      bBtn.dispatchEvent(
-        new PointerEvent("pointerup", {
-          bubbles: true,
-          pointerId: 46,
-          clientX: br.left + 5,
-          clientY: br.top + 5,
-        }),
-      );
-      cBtn.dispatchEvent(
-        new PointerEvent("pointerdown", {
-          bubbles: true,
-          pointerId: 47,
-          clientX: cr.left + 5,
-          clientY: cr.top + 5,
-        }),
-      );
-      cBtn.dispatchEvent(
-        new PointerEvent("pointerup", {
-          bubbles: true,
-          pointerId: 47,
-          clientX: cr.left + 5,
-          clientY: cr.top + 5,
-        }),
-      );
+      // Level 1 (temp cap): 1 tap -> 'D' uppercase, auto-resets -> 'e' lowercase!
+      tapKey("⇧", 44);
+      tapKey("d", 45);
+      tapKey("e", 46);
+      // Level 2 (sticky cap): 2 taps (even without hurry) -> 'B', 'C' both uppercase, 3rd tap -> 'f' lowercase!
+      tapKey("⇧", 47);
+      tapKey("⇧", 48);
+      tapKey("b", 49);
+      tapKey("c", 50);
+      tapKey("⇧", 51);
+      tapKey("f", 52);
     });
     await page.waitForFunction(() => true);
+    const shiftSeq = events.normalTexts.slice(normalLenBeforeShift);
     assert(
-      events.normalTexts.includes("B") && events.normalTexts.includes("C"),
-      `Expected double-tap Shift Caps Lock to emit B and C, got ${JSON.stringify(events.normalTexts)}`,
+      JSON.stringify(shiftSeq) === JSON.stringify(["D", "e", "B", "C", "f"]),
+      `Expected 2-level Shift sequence ["D","e","B","C","f"], got ${JSON.stringify(shiftSeq)}`,
     );
 
     // Standard keyboard feature: hold Backspace (⌫) repeats delete and stops cleanly on lift!
