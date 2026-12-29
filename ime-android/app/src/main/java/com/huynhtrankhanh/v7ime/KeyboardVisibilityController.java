@@ -21,7 +21,7 @@ final class KeyboardVisibilityController {
     private long inputGeneration;
     private boolean touchUiWhileHardwareConnected;
 
-    void initializeConfiguration(
+    synchronized void initializeConfiguration(
             int keyboard,
             int keyboardHidden,
             int hardKeyboardHidden) {
@@ -31,33 +31,33 @@ final class KeyboardVisibilityController {
         configurationInitialized = true;
     }
 
-    boolean isHardwareKeyboardConnected() {
+    synchronized boolean isHardwareKeyboardConnected() {
         return configurationInitialized
                 && keyboard != KEYBOARD_UNDEFINED
                 && keyboard != KEYBOARD_NOKEYS
                 && hardKeyboardHidden != HARDKEYBOARDHIDDEN_YES;
     }
 
-    boolean shouldShowTouchUi() {
+    synchronized boolean shouldShowTouchUi() {
         return !isHardwareKeyboardConnected() || touchUiWhileHardwareConnected;
     }
 
-    boolean setTouchUiWhileHardwareConnected(boolean visible) {
+    synchronized boolean setTouchUiWhileHardwareConnected(boolean visible) {
         touchUiWhileHardwareConnected = isHardwareKeyboardConnected() && visible;
         return shouldShowTouchUi();
     }
 
-    void startInput() {
+    synchronized void startInput() {
         inputActive = true;
         inputGeneration++;
     }
 
-    void finishInput() {
+    synchronized void finishInput() {
         inputActive = false;
         inputGeneration++;
     }
 
-    boolean onConfigurationChanged(
+    synchronized boolean onConfigurationChanged(
             int keyboard,
             int keyboardHidden,
             int hardKeyboardHidden) {
@@ -75,15 +75,15 @@ final class KeyboardVisibilityController {
         return keyboardEnvironmentChanged && inputActive;
     }
 
-    long beginRecovery() {
+    synchronized long beginRecovery() {
         return inputActive ? inputGeneration : NO_RECOVERY;
     }
 
-    boolean shouldRunRecovery(long generation) {
+    synchronized boolean shouldRunRecovery(long generation) {
         return inputActive && generation == inputGeneration;
     }
 
-    boolean shouldAllowInputView() {
+    synchronized boolean shouldAllowInputView() {
         return inputActive;
     }
 }

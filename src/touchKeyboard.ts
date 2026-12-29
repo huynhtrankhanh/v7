@@ -20,6 +20,7 @@ import { serializeStrokeKeys } from "./editorCore";
 export type TouchSubMode = "v7" | "single" | "emily";
 
 export interface TouchViewState {
+  epoch: number;
   visible: boolean;
   hardwareKeyboardConnected: boolean;
   stenoMode: boolean;
@@ -421,6 +422,7 @@ export function mountTouchKeyboard(
   callbacks: TouchKeyboardCallbacks,
 ) {
   let view: TouchViewState = {
+    epoch: 0,
     visible: false,
     hardwareKeyboardConnected: false,
     stenoMode: true,
@@ -458,6 +460,16 @@ export function mountTouchKeyboard(
   let qwertySymbols = false;
   let drawer: "none" | "clips" | "caps" = "none";
   let lastShiftTapMs = 0;
+  let activeTouchGestures = 0;
+  let pendingRender = false;
+  let lastRenderedMode: string | null = null;
+
+  function flushPendingRender() {
+    if (pendingRender && activeTouchGestures === 0) {
+      pendingRender = false;
+      render();
+    }
+  }
 
   // Shared radial Marking-Menu halo element attached to document.body
   const haloEl = document.createElement("div");
@@ -515,6 +527,7 @@ export function mountTouchKeyboard(
         /* ignore synthetic pointer events */
       }
       pointerId = e.pointerId;
+      activeTouchGestures += 1;
       startX = e.clientX;
       startY = e.clientY;
       curDir = "C";
@@ -546,9 +559,11 @@ export function mountTouchKeyboard(
         timer = null;
       }
       pointerId = null;
+      activeTouchGestures = Math.max(0, activeTouchGestures - 1);
       el.classList.remove("pressed");
       if (haloShown) hideHalo();
       if (!cancelled) onCommit(curDir);
+      flushPendingRender();
     };
 
     el.addEventListener("pointerup", (e) => finish(e, false));
@@ -689,20 +704,21 @@ export function mountTouchKeyboard(
           render();
         });
       } else {
+        const nextMode = pill.id;
         btn.addEventListener("click", () => {
           oneShotPlover = false;
           drawer = "none";
-          if (pill.id === "telex") {
+          if (nextMode === "telex") {
             callbacks.onSetInputMode("telex");
-          } else if (pill.id === "normal") {
+          } else if (nextMode === "normal") {
             callbacks.onSetInputMode("normal");
           } else {
-            subMode = pill.id;
+            subMode = nextMode;
             if (!view.stenoMode || view.telexMode) {
               callbacks.onSetInputMode("v7_plover");
             }
             if (view.ploverEnabled) callbacks.onSetPloverEnabled(false);
-            if (pill.id !== "single" && view.piecemealCursorIndex !== null) {
+            if (nextMode !== "single" && view.piecemealCursorIndex !== null) {
               callbacks.onSetPiecemealCursor(null);
             }
           }
@@ -1371,6 +1387,7 @@ export function mountTouchKeyboard(
         return;
       }
       activeStenoPointers.set(e.pointerId, new Set([key]));
+      activeTouchGestures += 1;
       activeGlideChord.add(key);
       syncLights();
     });
@@ -1389,12 +1406,14 @@ export function mountTouchKeyboard(
     const endGlide = (e: PointerEvent) => {
       if (!activeStenoPointers.has(e.pointerId)) return;
       activeStenoPointers.delete(e.pointerId);
+      activeTouchGestures = Math.max(0, activeTouchGestures - 1);
       if (activeStenoPointers.size === 0 && activeGlideChord.size > 0) {
         const chord = new Set(activeGlideChord);
         activeGlideChord = new Set();
         syncLights();
         fireStenoStroke(chord);
       }
+      flushPendingRender();
     };
     surface.addEventListener("pointerup", endGlide);
     surface.addEventListener("pointercancel", endGlide);
@@ -1618,13 +1637,15 @@ export function mountTouchKeyboard(
     container.hidden = !view.visible;
     if (!view.visible) {
       hideHalo();
+      lastRenderedMode = null;
       return;
     }
+    const mode = activeMajorMode();
+    lastRenderedMode = mode;
     container.replaceChildren();
     if (!view.rawOutlineMode) {
       container.appendChild(renderModeBar());
     }
-    const mode = activeMajorMode();
     if (mode === "raw" || mode === "plover") {
       container.appendChild(renderStenoLayout());
     } else if (mode === "telex") {
@@ -1647,10 +1668,45 @@ export function mountTouchKeyboard(
   return {
     update(next: Partial<TouchViewState>) {
       const prevVisible = view.visible;
+      const prevEpoch = view.epoch;
       view = { ...view, ...next };
+      const epochChanged = view.epoch !== prevEpoch;
+      if (epochChanged) {
+        // New editor session: drop any half-staged onset, dictionary pair,
+        // single-syllable fragment, or in-progress glide from the old editor.
+        armedOnset = "0";
+        armedOnsetLabel = "∅";
+        dictFirstCode = null;
+        if (!dictLocked) dictArmCount = 0;
+        syl1 = { onset: "0", onGlide: false, vowel: "", coda: "" };
+        oneShotPlover = false;
+        drawer = "none";
+        activeStenoPointers.clear();
+        activeGlideChord = new Set();
+        stenoStickyKeys.clear();
+        activeTouchGestures = 0;
+        pendingRender = false;
+        hideHalo();
+      }
       if (!view.visible) {
         drawer = "none";
+        activeStenoPointers.clear();
+        activeGlideChord = new Set();
+        activeTouchGestures = 0;
+        pendingRender = false;
         if (prevVisible) render();
+        return;
+      }
+      const nextMode = activeMajorMode();
+      // Do not tear down the DOM under an active thumb flick or steno glide
+      // when a delayed async Plover/inference snapshot arrives in the same mode.
+      if (
+        activeTouchGestures > 0 &&
+        prevVisible &&
+        !epochChanged &&
+        nextMode === lastRenderedMode
+      ) {
+        pendingRender = true;
         return;
       }
       render();

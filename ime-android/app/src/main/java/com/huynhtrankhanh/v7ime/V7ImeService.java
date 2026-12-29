@@ -2287,10 +2287,10 @@ public class V7ImeService extends InputMethodService {
         }
 
         @JavascriptInterface
-        public void setInputMode(String mode) {
+        public void setInputMode(String mode, int epoch) {
             if (!isCurrentInputView() || mode == null) return;
             mainHandler.post(() -> {
-                if (!isCurrentInputView() || rawOutlineMode) return;
+                if (!isCurrentInputView() || rawOutlineMode || epoch != inputGeneration.get()) return;
                 HardwareInputMode target;
                 switch (mode) {
                     case "v7_plover":
@@ -2313,10 +2313,10 @@ public class V7ImeService extends InputMethodService {
         }
 
         @JavascriptInterface
-        public void finishPreedit(boolean insertSpace) {
+        public void finishPreedit(boolean insertSpace, int epoch) {
             if (!isCurrentInputView()) return;
             mainHandler.post(() -> {
-                if (!isCurrentInputView()) return;
+                if (!isCurrentInputView() || epoch != inputGeneration.get()) return;
                 finishCurrentPreedit();
                 if (insertSpace) {
                     appendNativeCommitSuffix(" ");
@@ -2325,10 +2325,10 @@ public class V7ImeService extends InputMethodService {
         }
 
         @JavascriptInterface
-        public void sendTouchEnter() {
+        public void sendTouchEnter(int epoch) {
             if (!isCurrentInputView()) return;
             mainHandler.post(() -> {
-                if (!isCurrentInputView()) return;
+                if (!isCurrentInputView() || epoch != inputGeneration.get()) return;
                 if (isEffectiveTelexMode()) {
                     flushPendingTelexDeadAccent();
                     finishCurrentPreedit();
@@ -2353,19 +2353,19 @@ public class V7ImeService extends InputMethodService {
         }
 
         @JavascriptInterface
-        public void sendTouchTelexKey(String key) {
+        public void sendTouchTelexKey(String key, int epoch) {
             if (!isCurrentInputView() || key == null || key.isEmpty()) return;
             mainHandler.post(() -> {
-                if (!isCurrentInputView() || !isEffectiveTelexMode()) return;
+                if (!isCurrentInputView() || !isEffectiveTelexMode() || epoch != inputGeneration.get()) return;
                 handleNativeTelexKey(key);
             });
         }
 
         @JavascriptInterface
-        public void sendTouchTelexBackspace() {
+        public void sendTouchTelexBackspace(int epoch) {
             if (!isCurrentInputView()) return;
             mainHandler.post(() -> {
-                if (!isCurrentInputView() || !isEffectiveTelexMode()) return;
+                if (!isCurrentInputView() || !isEffectiveTelexMode() || epoch != inputGeneration.get()) return;
                 if (pendingTelexDeadAccent != 0) {
                     pendingTelexDeadAccent = 0;
                     return;
@@ -2380,10 +2380,10 @@ public class V7ImeService extends InputMethodService {
         }
 
         @JavascriptInterface
-        public void sendTouchTelexRawEscape() {
+        public void sendTouchTelexRawEscape(int epoch) {
             if (!isCurrentInputView()) return;
             mainHandler.post(() -> {
-                if (!isCurrentInputView() || !isEffectiveTelexMode()) return;
+                if (!isCurrentInputView() || !isEffectiveTelexMode() || epoch != inputGeneration.get()) return;
                 String raw = nativeTelexRaw.text();
                 if (!raw.isEmpty()) {
                     commitNativeTelexResult(raw, " ");
@@ -2397,10 +2397,11 @@ public class V7ImeService extends InputMethodService {
         }
 
         @JavascriptInterface
-        public void sendTouchNormalText(String text) {
+        public void sendTouchNormalText(String text, int epoch) {
             if (!isCurrentInputView() || text == null || text.isEmpty()) return;
             mainHandler.post(() -> {
-                if (!isCurrentInputView()) return;
+                if (!isCurrentInputView() || epoch != inputGeneration.get()) return;
+                if (rawOutlineMode || isV7PloverMode() || isTelexMode()) return;
                 InputConnection connection = getCurrentInputConnection();
                 if (connection != null) {
                     connection.commitText(text, 1);
@@ -2409,10 +2410,11 @@ public class V7ImeService extends InputMethodService {
         }
 
         @JavascriptInterface
-        public void sendTouchNormalBackspace() {
+        public void sendTouchNormalBackspace(int epoch) {
             if (!isCurrentInputView()) return;
             mainHandler.post(() -> {
-                if (!isCurrentInputView()) return;
+                if (!isCurrentInputView() || epoch != inputGeneration.get()) return;
+                if (rawOutlineMode || isV7PloverMode() || isTelexMode()) return;
                 InputConnection connection = getCurrentInputConnection();
                 if (connection != null) {
                     CharSequence selected = connection.getSelectedText(0);

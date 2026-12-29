@@ -125,15 +125,15 @@ interface AndroidImeBridge {
   isHardwareKeyboardConnected?(): boolean;
   isTouchUiVisible?(): boolean;
   setTouchUiVisible?(visible: boolean): void;
-  setInputMode?(mode: string): void;
-  finishPreedit?(insertSpace: boolean): void;
-  sendTouchEnter?(): void;
-  sendTouchTelexKey?(key: string): void;
-  sendTouchTelexBackspace?(): void;
-  sendTouchTelexRawEscape?(): void;
+  setInputMode?(mode: string, epoch: number): void;
+  finishPreedit?(insertSpace: boolean, epoch: number): void;
+  sendTouchEnter?(epoch: number): void;
+  sendTouchTelexKey?(key: string, epoch: number): void;
+  sendTouchTelexBackspace?(epoch: number): void;
+  sendTouchTelexRawEscape?(epoch: number): void;
   getTelexRawText?(): string;
-  sendTouchNormalText?(text: string): void;
-  sendTouchNormalBackspace?(): void;
+  sendTouchNormalText?(text: string, epoch: number): void;
+  sendTouchNormalBackspace?(epoch: number): void;
   openPloverCommand?(command: string): void;
 }
 
@@ -1674,6 +1674,7 @@ function updateDisplay(): void {
   }
   scrollToBottom(display);
   touchKeyboardUi?.update({
+    epoch: androidInputEpoch,
     visible: androidTouchUiVisible,
     hardwareKeyboardConnected: androidHardwareKeyboardConnected,
     stenoMode: androidStenoModeEnabled,
@@ -1737,11 +1738,23 @@ function acceptDisplayRevision(revision?: number): boolean {
 
 function applyInputSnapshotFields(snapshot: ImeSnapshot): void {
   androidInputEpoch = snapshot.epoch;
-  androidStenoModeEnabled = snapshot.steno;
-  androidTelexModeEnabled = snapshot.telex;
-  androidTelexReady = snapshot.telexReady;
-  androidRawOutlineMode = snapshot.rawOutline;
-  androidPloverPaused = snapshot.ploverPaused;
+  // In sandbox mode, overlay live native bridge flags so a delayed async
+  // Plover reply can never revert a newer mode, raw-outline, or touch toggle.
+  androidStenoModeEnabled = sandboxInputEnabled
+    ? (androidIme?.isStenoModeEnabled?.() ?? snapshot.steno)
+    : snapshot.steno;
+  androidTelexModeEnabled = sandboxInputEnabled
+    ? (androidIme?.isTelexModeEnabled?.() ?? snapshot.telex)
+    : snapshot.telex;
+  androidTelexReady = sandboxInputEnabled
+    ? (androidIme?.isTelexReady?.() ?? snapshot.telexReady)
+    : snapshot.telexReady;
+  androidRawOutlineMode = sandboxInputEnabled
+    ? (androidIme?.isRawOutlineMode?.() ?? snapshot.rawOutline)
+    : snapshot.rawOutline;
+  androidPloverPaused = sandboxInputEnabled
+    ? (androidIme?.isPloverPaused?.() ?? snapshot.ploverPaused)
+    : snapshot.ploverPaused;
   inferenceModelState = snapshot.modelState;
   inferenceErrorMessage = snapshot.inferenceError;
   state.islands = snapshot.islands;
@@ -1752,11 +1765,11 @@ function applyInputSnapshotFields(snapshot: ImeSnapshot): void {
   if (typeof snapshot.pendingCapitalization === "boolean") {
     pendingCapitalizationState = snapshot.pendingCapitalization;
   }
-  if (typeof snapshot.hardwareKeyboardConnected === "boolean") {
-    androidHardwareKeyboardConnected = snapshot.hardwareKeyboardConnected;
+  if (typeof androidIme?.isHardwareKeyboardConnected === "function") {
+    androidHardwareKeyboardConnected = androidIme.isHardwareKeyboardConnected();
   }
-  if (typeof snapshot.touchUiVisible === "boolean") {
-    androidTouchUiVisible = snapshot.touchUiVisible;
+  if (typeof androidIme?.isTouchUiVisible === "function") {
+    androidTouchUiVisible = androidIme.isTouchUiVisible();
   }
   if (Array.isArray(snapshot.slots)) {
     sandboxClipboardSlots = snapshot.slots.slice();
@@ -2901,7 +2914,7 @@ if (!isDictionaryManagementPage) {
       },
       onSetInputMode: (mode) => {
         if (typeof androidIme?.setInputMode === "function") {
-          androidIme.setInputMode(mode);
+          androidIme.setInputMode(mode, androidInputEpoch);
         } else {
           androidStenoModeEnabled = mode === "v7_plover";
           androidTelexModeEnabled = mode === "telex";
@@ -2910,11 +2923,11 @@ if (!isDictionaryManagementPage) {
         }
       },
       onFinishPreedit: (insertSpace) => {
-        androidIme?.finishPreedit?.(insertSpace);
+        androidIme?.finishPreedit?.(insertSpace, androidInputEpoch);
       },
       onEnter: () => {
         if (typeof androidIme?.sendTouchEnter === "function") {
-          androidIme.sendTouchEnter();
+          androidIme.sendTouchEnter(androidInputEpoch);
         } else {
           void inputEngine.key({
             action: "keydown",
@@ -2930,11 +2943,16 @@ if (!isDictionaryManagementPage) {
           });
         }
       },
-      onTelexKey: (key) => androidIme?.sendTouchTelexKey?.(key),
-      onTelexBackspace: () => androidIme?.sendTouchTelexBackspace?.(),
-      onTelexRawEscape: () => androidIme?.sendTouchTelexRawEscape?.(),
-      onNormalText: (text) => androidIme?.sendTouchNormalText?.(text),
-      onNormalBackspace: () => androidIme?.sendTouchNormalBackspace?.(),
+      onTelexKey: (key) =>
+        androidIme?.sendTouchTelexKey?.(key, androidInputEpoch),
+      onTelexBackspace: () =>
+        androidIme?.sendTouchTelexBackspace?.(androidInputEpoch),
+      onTelexRawEscape: () =>
+        androidIme?.sendTouchTelexRawEscape?.(androidInputEpoch),
+      onNormalText: (text) =>
+        androidIme?.sendTouchNormalText?.(text, androidInputEpoch),
+      onNormalBackspace: () =>
+        androidIme?.sendTouchNormalBackspace?.(androidInputEpoch),
       onClipboard: (slot, copy) => {
         if (copy) void copyClipboardSlot(slot);
         else void pasteClipboardSlot(slot);

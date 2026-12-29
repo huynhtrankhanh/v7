@@ -12,6 +12,8 @@
     "test:practice-zoom": "npm run build && node scripts/practice-zoom-e2e.js",
     "test:clipboard-slots": "npm run build && node scripts/clipboard-slots-e2e.js",
     "test:android-ime": "npm run build && node scripts/android-ime-e2e.js",
+    "test:touch-ui": "npm run build && node scripts/touch-ui-e2e.js",
+    "test:touch-fuzz": "npm run build && node scripts/touch-concurrency-fuzz.js",
     "test:native-ime-fuzz": "python3 scripts/native-ime-fuzz.py",
     "test:telex-unikey-fuzz": "python3 scripts/telex-unikey-fuzz.py",
     "test:webview-fuzz": "npm run build && node scripts/webview-layout-fuzz.js",
