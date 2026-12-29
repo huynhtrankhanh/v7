@@ -295,12 +295,20 @@ public class V7ImeService extends InputMethodService {
 
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
+        boolean wasHardwareConnected =
+                keyboardVisibilityController.isHardwareKeyboardConnected();
+        boolean wasTouchVisible =
+                keyboardVisibilityController.shouldShowTouchUi();
         boolean recoverInputView = keyboardVisibilityController.onConfigurationChanged(
                 newConfig.keyboard,
                 newConfig.keyboardHidden,
                 newConfig.hardKeyboardHidden
         );
         super.onConfigurationChanged(newConfig);
+        if (wasHardwareConnected != keyboardVisibilityController.isHardwareKeyboardConnected()
+                || wasTouchVisible != keyboardVisibilityController.shouldShowTouchUi()) {
+            publishTouchUiState();
+        }
         if (!recoverInputView) {
             return;
         }
@@ -838,6 +846,36 @@ public class V7ImeService extends InputMethodService {
                 || pendingComposingFinish;
     }
 
+    private void publishTouchUiState() {
+        boolean hwConnected =
+                keyboardVisibilityController.isHardwareKeyboardConnected();
+        boolean touchVisible =
+                keyboardVisibilityController.shouldShowTouchUi();
+        if (inputSandbox != null && inputSandbox.isReady()) {
+            dispatchInputCommand("refresh");
+        }
+        int revision = displayRevision.incrementAndGet();
+        evaluateJavascript(
+                "window.handleAndroidTouchUiChanged"
+                        + " && window.handleAndroidTouchUiChanged("
+                        + hwConnected
+                        + ","
+                        + touchVisible
+                        + ","
+                        + revision
+                        + ")"
+        );
+    }
+
+    private void publishTelexRawState() {
+        evaluateJavascript(
+                "window.handleAndroidTelexRawChanged"
+                        + " && window.handleAndroidTelexRawChanged("
+                        + JSONObject.quote(nativeTelexRaw.text())
+                        + ")"
+        );
+    }
+
     private void applyNativeTelexPreedit(String rendered) {
         nativeTelexRendered = rendered == null ? "" : rendered;
         telexHasPreedit = !nativeTelexRendered.isEmpty();
@@ -848,6 +886,7 @@ public class V7ImeService extends InputMethodService {
             rememberPendingTelexText(nativeTelexRendered, inputGeneration.get());
             schedulePreeditRetry();
         }
+        publishTelexRawState();
     }
 
     private void replayNativeTelexAfterWarmup() {
@@ -906,6 +945,7 @@ public class V7ImeService extends InputMethodService {
         nativeTelexRendered = "";
         pendingTelexDeadAccent = 0;
         telexHasPreedit = false;
+        publishTelexRawState();
         if (telexSandbox != null) telexSandbox.resetIfReady();
         takePendingTelexText(inputGeneration.get());
         int nextGeneration = inputGeneration.incrementAndGet();
@@ -1740,7 +1780,11 @@ public class V7ImeService extends InputMethodService {
                 .put("ploverPaused", BundledStrippedPloverRuntime.get(this).isPaused())
                 .put("ploverAvailable", true).put("modelState", getInferenceModelState())
                 .put("modelError", getInferenceModelError())
-                .put("slots", new JSONArray(new ClipboardSlotStore(this).toJson()));
+                .put("slots", new JSONArray(new ClipboardSlotStore(this).toJson()))
+                .put("hardwareKeyboardConnected",
+                        keyboardVisibilityController.isHardwareKeyboardConnected())
+                .put("touchUiVisible",
+                        keyboardVisibilityController.shouldShowTouchUi());
     }
 
     private void dispatchInputCommand(String type) {
@@ -2189,14 +2233,212 @@ public class V7ImeService extends InputMethodService {
             try {
                 JSONObject command = new JSONObject(json);
                 String type = command.optString("type");
-                if (!("select".equals(type) || "clipboard".equals(type))) return;
+                boolean allowed = "select".equals(type)
+                        || "clipboard".equals(type)
+                        || "chord".equals(type)
+                        || "v7Code".equals(type)
+                        || "convertLastTwoToDictionary".equals(type)
+                        || "piecemealSelect".equals(type)
+                        || "capital".equals(type)
+                        || "setPloverEnabled".equals(type)
+                        || "oneShotPlover".equals(type)
+                        || "setPendingCapitalization".equals(type);
+                if (!allowed) return;
                 int epoch = command.optInt("epoch", -1);
                 mainHandler.post(() -> {
-                    if (isCurrentInputView() && epoch == inputGeneration.get()) dispatchInputCommand(command);
+                    if (!isCurrentInputView() || epoch != inputGeneration.get()) return;
+                    if ("clipboard".equals(type)
+                            && command.optBoolean("copy", false)
+                            && command.isNull("selected")) {
+                        InputConnection connection = getCurrentInputConnection();
+                        CharSequence selected = connection == null
+                                ? null : connection.getSelectedText(0);
+                        try {
+                            command.put("selected",
+                                    selected == null ? JSONObject.NULL : selected.toString());
+                        } catch (JSONException ignored) {
+                        }
+                    }
+                    dispatchInputCommand(command);
                 });
             } catch (JSONException error) {
                 Log.e(LOG_TAG, "Invalid display input command", error);
             }
+        }
+
+        @JavascriptInterface
+        public boolean isHardwareKeyboardConnected() {
+            return keyboardVisibilityController.isHardwareKeyboardConnected();
+        }
+
+        @JavascriptInterface
+        public boolean isTouchUiVisible() {
+            return keyboardVisibilityController.shouldShowTouchUi();
+        }
+
+        @JavascriptInterface
+        public void setTouchUiVisible(boolean visible) {
+            if (!isCurrentInputView()) return;
+            mainHandler.post(() -> {
+                if (!isCurrentInputView()) return;
+                keyboardVisibilityController.setTouchUiWhileHardwareConnected(visible);
+                publishTouchUiState();
+            });
+        }
+
+        @JavascriptInterface
+        public void setInputMode(String mode) {
+            if (!isCurrentInputView() || mode == null) return;
+            mainHandler.post(() -> {
+                if (!isCurrentInputView() || rawOutlineMode) return;
+                HardwareInputMode target;
+                switch (mode) {
+                    case "v7_plover":
+                        target = HardwareInputMode.V7_PLOVER;
+                        break;
+                    case "telex":
+                        target = HardwareInputMode.TELEX;
+                        break;
+                    case "normal":
+                        target = HardwareInputMode.NORMAL;
+                        break;
+                    default:
+                        return;
+                }
+                if (target != hardwareInputMode) {
+                    applyHardwareInputTransition(new HardwareInputMode.Transition(target));
+                    publishStenoModeState();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void finishPreedit(boolean insertSpace) {
+            if (!isCurrentInputView()) return;
+            mainHandler.post(() -> {
+                if (!isCurrentInputView()) return;
+                finishCurrentPreedit();
+                if (insertSpace) {
+                    appendNativeCommitSuffix(" ");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void sendTouchEnter() {
+            if (!isCurrentInputView()) return;
+            mainHandler.post(() -> {
+                if (!isCurrentInputView()) return;
+                if (isEffectiveTelexMode()) {
+                    flushPendingTelexDeadAccent();
+                    finishCurrentPreedit();
+                } else {
+                    finishCurrentPreedit();
+                }
+                InputConnection connection = getCurrentInputConnection();
+                if (connection == null) return;
+                EditorInfo editorInfo = getCurrentInputEditorInfo();
+                int editorAction = editorInfo == null
+                        ? 0
+                        : EditorActionResolver.resolve(
+                                editorInfo.imeOptions,
+                                editorInfo.actionId
+                        );
+                if (editorAction != 0) {
+                    connection.performEditorAction(editorAction);
+                } else {
+                    connection.commitText("\n", 1);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void sendTouchTelexKey(String key) {
+            if (!isCurrentInputView() || key == null || key.isEmpty()) return;
+            mainHandler.post(() -> {
+                if (!isCurrentInputView() || !isEffectiveTelexMode()) return;
+                handleNativeTelexKey(key);
+            });
+        }
+
+        @JavascriptInterface
+        public void sendTouchTelexBackspace() {
+            if (!isCurrentInputView()) return;
+            mainHandler.post(() -> {
+                if (!isCurrentInputView() || !isEffectiveTelexMode()) return;
+                if (pendingTelexDeadAccent != 0) {
+                    pendingTelexDeadAccent = 0;
+                    return;
+                }
+                if (!handleNativeTelexBackspace()) {
+                    InputConnection connection = getCurrentInputConnection();
+                    if (connection != null) {
+                        connection.deleteSurroundingText(1, 0);
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void sendTouchTelexRawEscape() {
+            if (!isCurrentInputView()) return;
+            mainHandler.post(() -> {
+                if (!isCurrentInputView() || !isEffectiveTelexMode()) return;
+                String raw = nativeTelexRaw.text();
+                if (!raw.isEmpty()) {
+                    commitNativeTelexResult(raw, " ");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String getTelexRawText() {
+            return nativeTelexRaw.text();
+        }
+
+        @JavascriptInterface
+        public void sendTouchNormalText(String text) {
+            if (!isCurrentInputView() || text == null || text.isEmpty()) return;
+            mainHandler.post(() -> {
+                if (!isCurrentInputView()) return;
+                InputConnection connection = getCurrentInputConnection();
+                if (connection != null) {
+                    connection.commitText(text, 1);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void sendTouchNormalBackspace() {
+            if (!isCurrentInputView()) return;
+            mainHandler.post(() -> {
+                if (!isCurrentInputView()) return;
+                InputConnection connection = getCurrentInputConnection();
+                if (connection != null) {
+                    CharSequence selected = connection.getSelectedText(0);
+                    if (selected != null && selected.length() > 0) {
+                        connection.commitText("", 1);
+                    } else {
+                        connection.deleteSurroundingText(1, 0);
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openPloverCommand(String command) {
+            if (!isCurrentInputView() || command == null || command.isEmpty()) return;
+            final String normalized = command.trim().toLowerCase(java.util.Locale.ROOT);
+            mainHandler.post(() -> {
+                if (!isCurrentInputView()) return;
+                try {
+                    handlePloverEvent(new JSONObject()
+                            .put("event", "plover:" + normalized)
+                            .put("command", normalized)
+                            .toString());
+                } catch (JSONException ignored) {
+                }
+            });
         }
 
         @JavascriptInterface

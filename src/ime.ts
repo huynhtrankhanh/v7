@@ -23,6 +23,7 @@ import {
 } from "./editorCore";
 import { mountPloverDictionaryUi } from "./ploverDictionaryUi";
 import { ploverProtocolErrorMessage } from "./ploverProtocol";
+import { mountTouchKeyboard } from "./touchKeyboard";
 
 interface PloverDictionary {
   name?: string;
@@ -121,6 +122,19 @@ interface AndroidImeBridge {
   ): void;
   setKeyboardHeight(heightDp: number): void;
   undoRawOutlineStroke?(): void;
+  isHardwareKeyboardConnected?(): boolean;
+  isTouchUiVisible?(): boolean;
+  setTouchUiVisible?(visible: boolean): void;
+  setInputMode?(mode: string): void;
+  finishPreedit?(insertSpace: boolean): void;
+  sendTouchEnter?(): void;
+  sendTouchTelexKey?(key: string): void;
+  sendTouchTelexBackspace?(): void;
+  sendTouchTelexRawEscape?(): void;
+  getTelexRawText?(): string;
+  sendTouchNormalText?(text: string): void;
+  sendTouchNormalBackspace?(): void;
+  openPloverCommand?(command: string): void;
 }
 
 interface AndroidDictionaryBridge {
@@ -153,6 +167,12 @@ let androidInputEpoch = androidIme?.getInputGeneration?.() ?? 0;
 let androidRawOutlineMode = androidIme?.isRawOutlineMode?.() ?? false;
 let androidPlainTextMode = androidIme?.isPlainTextMode?.() ?? false;
 let androidPloverPaused = androidIme?.isPloverPaused?.() ?? false;
+let androidHardwareKeyboardConnected =
+  androidIme?.isHardwareKeyboardConnected?.() ?? false;
+let androidTouchUiVisible = androidIme?.isTouchUiVisible?.() ?? false;
+let androidTelexRawText = androidIme?.getTelexRawText?.() ?? "";
+let pendingCapitalizationState = false;
+let touchKeyboardUi: ReturnType<typeof mountTouchKeyboard> | null = null;
 let keyboardCapsLockActive = false;
 
 function isAndroidEffectiveTelexMode(): boolean {
@@ -1363,6 +1383,14 @@ function renderVisibleSegmentFragment(
   token.className = "piecemeal-token";
   token.appendChild(span);
 
+  if (androidTouchUiVisible && segment.piecemealNumber !== undefined) {
+    const targetIdx = segment.piecemealNumber - 1;
+    token.addEventListener("click", () => {
+      void inputEngine.setPiecemealCursor(targetIdx);
+      touchKeyboardUi?.enterPiecemealMode();
+    });
+  }
+
   if (!segment.piecemealCursor) {
     const sup = document.createElement("sup");
     sup.className = "piecemeal-number";
@@ -1393,6 +1421,17 @@ function setupImeControls(): void {
     } else {
       switchKeyboard.setAttribute("hidden", "");
     }
+  }
+  const toggleTouch = document.getElementById("ime-toggle-touch");
+  if (toggleTouch && androidIme) {
+    toggleTouch.addEventListener("click", () => {
+      if (typeof androidIme.setTouchUiVisible === "function") {
+        androidIme.setTouchUiVisible(true);
+      } else {
+        androidTouchUiVisible = true;
+        updateDisplay();
+      }
+    });
   }
 }
 
@@ -1435,6 +1474,11 @@ function updateDisplay(): void {
       : null;
 
   document.body.classList.add("stripped-display");
+  document.body.classList.toggle(
+    "hw-keyboard-connected",
+    androidHardwareKeyboardConnected,
+  );
+  document.body.classList.toggle("touch-ui-active", androidTouchUiVisible);
   document.body.classList.toggle(
     "android-normal-typing",
     (!androidStenoModeEnabled || androidPlainTextMode) &&
@@ -1629,6 +1673,22 @@ function updateDisplay(): void {
     candArea.appendChild(div);
   }
   scrollToBottom(display);
+  touchKeyboardUi?.update({
+    visible: androidTouchUiVisible,
+    hardwareKeyboardConnected: androidHardwareKeyboardConnected,
+    stenoMode: androidStenoModeEnabled,
+    telexMode: androidTelexModeEnabled,
+    telexReady: androidTelexReady,
+    telexRaw: androidTelexRawText,
+    rawOutlineMode: androidRawOutlineMode,
+    ploverEnabled: strippedPlover.enabled,
+    ploverAvailable: strippedPlover.available,
+    ploverPaused: androidPloverPaused,
+    piecemealCursorIndex,
+    pendingCapitalization: pendingCapitalizationState,
+    slots: currentSlots,
+    hasComposition: !isEmpty,
+  });
   syncAndroidKeyboardHeight(candArea);
   if (!sandboxInputEnabled) syncAndroidPreedit(candidateDiffPlan);
   window.dispatchEvent(
@@ -1664,6 +1724,8 @@ function inputContext(): ImeInputContext {
     modelState: inferenceModelState,
     modelError: inferenceErrorMessage,
     slots: clipboardSlots.snapshot(),
+    hardwareKeyboardConnected: androidHardwareKeyboardConnected,
+    touchUiVisible: androidTouchUiVisible,
   };
 }
 function acceptDisplayRevision(revision?: number): boolean {
@@ -1687,6 +1749,15 @@ function applyInputSnapshotFields(snapshot: ImeSnapshot): void {
   piecemealCursorIndex = snapshot.piecemealCursorIndex;
   strippedPlover.enabled = snapshot.ploverEnabled;
   strippedPlover.available = snapshot.ploverAvailable;
+  if (typeof snapshot.pendingCapitalization === "boolean") {
+    pendingCapitalizationState = snapshot.pendingCapitalization;
+  }
+  if (typeof snapshot.hardwareKeyboardConnected === "boolean") {
+    androidHardwareKeyboardConnected = snapshot.hardwareKeyboardConnected;
+  }
+  if (typeof snapshot.touchUiVisible === "boolean") {
+    androidTouchUiVisible = snapshot.touchUiVisible;
+  }
   if (Array.isArray(snapshot.slots)) {
     sandboxClipboardSlots = snapshot.slots.slice();
   }
@@ -1713,6 +1784,35 @@ function submitInputCommand(command: Record<string, unknown>) {
 const inputEngine = sandboxInputEnabled
   ? {
       key: (event: ImeKey) => submitInputCommand({ type: "key", event }),
+      chord: (stroke: string, capsLock = false) =>
+        submitInputCommand({ type: "chord", stroke, capsLock }),
+      appendV7Code: (
+        code: string,
+        options: {
+          mode?: "compositional" | "dictionary";
+          capsLock?: boolean;
+          capitalize?: boolean;
+        } = {},
+      ) =>
+        submitInputCommand({
+          type: "v7Code",
+          code,
+          mode: options.mode ?? "compositional",
+          capsLock: Boolean(options.capsLock),
+          capitalize: Boolean(options.capitalize),
+        }),
+      convertLastTwoV7ToDictionary: () =>
+        submitInputCommand({ type: "convertLastTwoToDictionary" }),
+      setPiecemealCursor: (index: number | null) =>
+        submitInputCommand({ type: "piecemealSelect", index }),
+      appendCapital: (text: string) =>
+        submitInputCommand({ type: "capital", text }),
+      setPloverEnabled: (enabled: boolean) =>
+        submitInputCommand({ type: "setPloverEnabled", enabled }),
+      oneShotPlover: (stroke: string, capsLock = false) =>
+        submitInputCommand({ type: "oneShotPlover", stroke, capsLock }),
+      setPendingCapitalization: (pending: boolean) =>
+        submitInputCommand({ type: "setPendingCapitalization", pending }),
       clipboard: (slot: number, copy: boolean, selected?: string | null) =>
         submitInputCommand({ type: "clipboard", slot, copy, selected }),
       select: (index: number) => submitInputCommand({ type: "select", index }),
@@ -2201,6 +2301,12 @@ declare global {
       ready: boolean,
       revision?: number,
     ) => void;
+    handleAndroidTouchUiChanged?: (
+      hardwareKeyboardConnected: boolean,
+      touchUiVisible: boolean,
+      revision?: number,
+    ) => void;
+    handleAndroidTelexRawChanged?: (rawText: string) => void;
     refreshClipboardSlotsFromAndroid?: () => void;
     handleAndroidClipboardSlot?: (
       slot: number,
@@ -2363,6 +2469,25 @@ window.handleAndroidTelexAvailability = (ready, revision) => {
   updateDisplay();
 };
 
+window.handleAndroidTouchUiChanged = (
+  hardwareKeyboardConnected,
+  touchUiVisible,
+  revision,
+) => {
+  if (!acceptDisplayRevision(revision)) return;
+  androidHardwareKeyboardConnected = hardwareKeyboardConnected;
+  androidTouchUiVisible = touchUiVisible;
+  inputEngine.configure(inputContext());
+  updateDisplay();
+};
+
+window.handleAndroidTelexRawChanged = (rawText) => {
+  androidTelexRawText = rawText || "";
+  if (androidTouchUiVisible && androidTelexModeEnabled) {
+    updateDisplay();
+  }
+};
+
 window.handleAndroidEditorModeChanged = (rawOutline, plainText, revision) => {
   if (!acceptDisplayRevision(revision)) return;
   androidRawOutlineMode = rawOutline;
@@ -2478,6 +2603,35 @@ function syncAndroidKeyboardHeight(candidateArea: HTMLElement) {
   if (pendingHeightSyncFrame !== null) {
     window.cancelAnimationFrame(pendingHeightSyncFrame);
     pendingHeightSyncFrame = null;
+  }
+  if (androidTouchUiVisible) {
+    const measureTouchHeight = () => {
+      const toolbar = document.querySelector<HTMLElement>(".ime-toolbar");
+      const clip = document.getElementById("clipboard-slots");
+      const suggestion = document.getElementById("plover-suggestion");
+      const workbench = document.getElementById("workbench");
+      const touchEl = document.getElementById("touch-keyboard");
+      const wbHeight =
+        workbench && getComputedStyle(workbench).display !== "none"
+          ? Math.min(132, Math.max(64, workbench.offsetHeight))
+          : 0;
+      const touchHeight =
+        touchEl && !touchEl.hidden ? Math.max(220, touchEl.offsetHeight) : 0;
+      return Math.ceil(
+        (toolbar?.offsetHeight ?? 40) +
+          (clip?.offsetHeight ?? 0) +
+          (suggestion?.offsetHeight ?? 0) +
+          wbHeight +
+          touchHeight,
+      );
+    };
+    requestAndroidKeyboardHeight(measureTouchHeight());
+    pendingHeightSyncFrame = window.requestAnimationFrame(() => {
+      pendingHeightSyncFrame = null;
+      if (!androidTouchUiVisible) return;
+      requestAndroidKeyboardHeight(measureTouchHeight());
+    });
+    return;
   }
   if (isCompactAndroidSurface()) {
     const compactHeight =
@@ -2610,6 +2764,15 @@ function syncAndroidDisplayState(): void {
     androidIme.isRawOutlineMode?.() ?? androidRawOutlineMode;
   androidPlainTextMode = androidIme.isPlainTextMode?.() ?? androidPlainTextMode;
   androidPloverPaused = androidIme.isPloverPaused?.() ?? androidPloverPaused;
+  if (typeof androidIme.isHardwareKeyboardConnected === "function") {
+    androidHardwareKeyboardConnected = androidIme.isHardwareKeyboardConnected();
+  }
+  if (typeof androidIme.isTouchUiVisible === "function") {
+    androidTouchUiVisible = androidIme.isTouchUiVisible();
+  }
+  if (typeof androidIme.getTelexRawText === "function") {
+    androidTelexRawText = androidIme.getTelexRawText();
+  }
   inferenceModelState = androidIme.getInferenceModelState();
   if (!parsedSnapshot) {
     inferenceErrorMessage = androidIme.getInferenceModelError();
@@ -2700,6 +2863,99 @@ if (!isDictionaryManagementPage) {
       enqueueCompositionOperation(() => pasteClipboardSlot(slot)),
     message: (text) => androidIme?.showClipboardMessage?.(text),
   });
+  const touchContainer = document.getElementById("touch-keyboard");
+  if (touchContainer) {
+    touchKeyboardUi = mountTouchKeyboard(touchContainer, {
+      onV7Code: (code, mode, capsLock, capitalize) => {
+        if (!sandboxInputEnabled) inputEngine.configure(inputContext());
+        void inputEngine.appendV7Code(code, { mode, capsLock, capitalize });
+      },
+      onConvertLastTwoToDictionary: () => {
+        if (!sandboxInputEnabled) inputEngine.configure(inputContext());
+        void inputEngine.convertLastTwoV7ToDictionary();
+      },
+      onChord: (stroke, capsLock) => {
+        if (!sandboxInputEnabled) inputEngine.configure(inputContext());
+        void inputEngine.chord(stroke, capsLock);
+      },
+      onOneShotPlover: (stroke, capsLock) => {
+        if (!sandboxInputEnabled) inputEngine.configure(inputContext());
+        void inputEngine.oneShotPlover(stroke, capsLock);
+      },
+      onAppendCapital: (text) => {
+        if (!sandboxInputEnabled) inputEngine.configure(inputContext());
+        void inputEngine.appendCapital(text);
+      },
+      onSetPloverEnabled: (enabled) => {
+        if (!sandboxInputEnabled) inputEngine.configure(inputContext());
+        void inputEngine.setPloverEnabled(enabled);
+      },
+      onSetPiecemealCursor: (index) => {
+        if (!sandboxInputEnabled) inputEngine.configure(inputContext());
+        void inputEngine.setPiecemealCursor(index);
+      },
+      onSetPendingCapitalization: (pending) => {
+        pendingCapitalizationState = pending;
+        if (!sandboxInputEnabled) inputEngine.configure(inputContext());
+        void inputEngine.setPendingCapitalization(pending);
+      },
+      onSetInputMode: (mode) => {
+        if (typeof androidIme?.setInputMode === "function") {
+          androidIme.setInputMode(mode);
+        } else {
+          androidStenoModeEnabled = mode === "v7_plover";
+          androidTelexModeEnabled = mode === "telex";
+          inputEngine.configure(inputContext());
+          updateDisplay();
+        }
+      },
+      onFinishPreedit: (insertSpace) => {
+        androidIme?.finishPreedit?.(insertSpace);
+      },
+      onEnter: () => {
+        if (typeof androidIme?.sendTouchEnter === "function") {
+          androidIme.sendTouchEnter();
+        } else {
+          void inputEngine.key({
+            action: "keydown",
+            key: "Enter",
+            code: "Enter",
+            repeat: false,
+            shiftKey: false,
+            ctrlKey: false,
+            altKey: false,
+            metaKey: false,
+            capsLock: false,
+            epoch: androidInputEpoch,
+          });
+        }
+      },
+      onTelexKey: (key) => androidIme?.sendTouchTelexKey?.(key),
+      onTelexBackspace: () => androidIme?.sendTouchTelexBackspace?.(),
+      onTelexRawEscape: () => androidIme?.sendTouchTelexRawEscape?.(),
+      onNormalText: (text) => androidIme?.sendTouchNormalText?.(text),
+      onNormalBackspace: () => androidIme?.sendTouchNormalBackspace?.(),
+      onClipboard: (slot, copy) => {
+        if (copy) void copyClipboardSlot(slot);
+        else void pasteClipboardSlot(slot);
+      },
+      onOpenPloverCommand: (command) =>
+        androidIme?.openPloverCommand?.(command),
+      onCollapseToHardware: () => {
+        if (typeof androidIme?.setTouchUiVisible === "function") {
+          androidIme.setTouchUiVisible(false);
+        } else {
+          androidTouchUiVisible = false;
+          updateDisplay();
+        }
+      },
+      onLayoutChanged: () => {
+        const candidateArea = document.getElementById("candidate-area");
+        if (candidateArea) syncAndroidKeyboardHeight(candidateArea);
+      },
+      onShowMessage: (text) => androidIme?.showClipboardMessage?.(text),
+    });
+  }
   if (sandboxInputEnabled) {
     syncAndroidDisplayState();
   } else {

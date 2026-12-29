@@ -636,3 +636,46 @@ test("queued mode transitions publish the next Plover request without another ha
     ).snapshot.text,
   ).toBe("first second");
 });
+
+test("touch commands support single-syllable V7, retroactive dictionary merge, piecemeal select, and literal capitals", async () => {
+  const runtime = isolate();
+  let packet = await runtime.dispatch("v7Code", {
+    code: "ho0",
+    mode: "compositional",
+    capitalize: true,
+  });
+  let infer = packet.effects.find((effect) => effect.type === "infer")!;
+  packet = await runtime.reply(infer.id, { candidates: [["Hôm"]] });
+  expect(packet.snapshot.text).toBe("Hôm");
+
+  packet = await runtime.dispatch("v7Code", {
+    code: "na0",
+    mode: "compositional",
+  });
+  infer = packet.effects.find((effect) => effect.type === "infer")!;
+  packet = await runtime.reply(infer.id, { candidates: [["Hôm", "nay"]] });
+  expect(packet.snapshot.text).toBe("Hôm nay");
+
+  // Retroactively merge the last two single compositional V7 islands into one dictionary pair.
+  packet = await runtime.dispatch("convertLastTwoToDictionary");
+  infer = packet.effects.find((effect) => effect.type === "infer")!;
+  const body = JSON.parse(infer.body);
+  const v7Islands = body.islands.filter(
+    (island: { kind: string }) => island.kind === "v7",
+  );
+  expect(v7Islands).toEqual([{ kind: "v7", code: "ho0na0", mode: "dictionary" }]);
+  packet = await runtime.reply(infer.id, { candidates: [["Hôm nay"]] });
+  expect(packet.snapshot.text).toBe("Hôm nay");
+
+  // Direct-tap piecemeal select + punctuation exit.
+  packet = await runtime.dispatch("piecemealSelect", { index: 0 });
+  expect(packet.snapshot.piecemealCursorIndex).toBe(0);
+  packet = await runtime.dispatch("chord", { stroke: "TP-PL" });
+  expect(packet.snapshot.piecemealCursorIndex).toBeNull();
+  expect(packet.snapshot.text).toBe("Hôm nay.");
+
+  // Literal capital islands from the touch 123/A pad.
+  packet = await runtime.dispatch("capital", { text: "V" });
+  packet = await runtime.dispatch("capital", { text: "7" });
+  expect(packet.snapshot.text).toBe("Hôm nay. V7");
+});

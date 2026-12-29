@@ -9,6 +9,9 @@ package com.huynhtrankhanh.v7ime;
  */
 final class KeyboardVisibilityController {
     static final long NO_RECOVERY = -1L;
+    static final int KEYBOARD_UNDEFINED = 0;
+    static final int KEYBOARD_NOKEYS = 1;
+    static final int HARDKEYBOARDHIDDEN_YES = 2;
 
     private boolean configurationInitialized;
     private int keyboard;
@@ -16,6 +19,7 @@ final class KeyboardVisibilityController {
     private int hardKeyboardHidden;
     private boolean inputActive;
     private long inputGeneration;
+    private boolean touchUiWhileHardwareConnected;
 
     void initializeConfiguration(
             int keyboard,
@@ -25,6 +29,22 @@ final class KeyboardVisibilityController {
         this.keyboardHidden = keyboardHidden;
         this.hardKeyboardHidden = hardKeyboardHidden;
         configurationInitialized = true;
+    }
+
+    boolean isHardwareKeyboardConnected() {
+        return configurationInitialized
+                && keyboard != KEYBOARD_UNDEFINED
+                && keyboard != KEYBOARD_NOKEYS
+                && hardKeyboardHidden != HARDKEYBOARDHIDDEN_YES;
+    }
+
+    boolean shouldShowTouchUi() {
+        return !isHardwareKeyboardConnected() || touchUiWhileHardwareConnected;
+    }
+
+    boolean setTouchUiWhileHardwareConnected(boolean visible) {
+        touchUiWhileHardwareConnected = isHardwareKeyboardConnected() && visible;
+        return shouldShowTouchUi();
     }
 
     void startInput() {
@@ -41,11 +61,17 @@ final class KeyboardVisibilityController {
             int keyboard,
             int keyboardHidden,
             int hardKeyboardHidden) {
+        boolean wasHardwareConnected = isHardwareKeyboardConnected();
         boolean keyboardEnvironmentChanged = configurationInitialized
                 && (this.keyboard != keyboard
                 || this.keyboardHidden != keyboardHidden
                 || this.hardKeyboardHidden != hardKeyboardHidden);
         initializeConfiguration(keyboard, keyboardHidden, hardKeyboardHidden);
+        if (wasHardwareConnected != isHardwareKeyboardConnected()) {
+            // Connecting a physical keyboard automatically switches back to
+            // the hardware companion view; disconnecting switches to touch.
+            touchUiWhileHardwareConnected = false;
+        }
         return keyboardEnvironmentChanged && inputActive;
     }
 

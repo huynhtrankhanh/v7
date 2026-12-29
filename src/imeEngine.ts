@@ -40,12 +40,15 @@ export interface ImeInputContext {
   modelState: string;
   modelError: string;
   slots: (string | null)[];
+  hardwareKeyboardConnected?: boolean;
+  touchUiVisible?: boolean;
 }
 export interface ImeSnapshot extends ImeInputContext {
   islands: Island[];
   candidates: string[][];
   piecemealCursorIndex: number | null;
   ploverEnabled: boolean;
+  pendingCapitalization?: boolean;
   inferenceError: string;
   text: string;
   grammarSections: { start: number; end: number; suggestions: string[] }[];
@@ -272,6 +275,7 @@ export function createImeEngine(
       candidates: state.candidates,
       piecemealCursorIndex,
       ploverEnabled: strippedPlover.enabled,
+      pendingCapitalization: state.pendingCapitalization,
       inferenceError: inferenceErrorMessage,
       text: renderVisibleText(state.islands, state.candidates),
       grammarSections,
@@ -1121,6 +1125,57 @@ export function createImeEngine(
     inferenceErrorMessage = "";
     updateDisplay();
   }
+  const SINGLE_V7_CODE_RE =
+    /^(?:dd|ch|kh|ng|nh|ph|th|tr|0|[bdghklmnprstvwxz])[aeiou][0-7]$/;
+  function handleTouchV7Code(
+    code: string,
+    mode: "compositional" | "dictionary" = "compositional",
+    capitalize = false,
+  ): void {
+    if (!code || rawOutlineMode || isEffectiveTelexMode() || !stenoModeEnabled)
+      return;
+    piecemealCursorIndex = null;
+    saveState();
+    const uppercase = keyboardCapsLockActive;
+    const initialCap = !uppercase && (capitalize || state.pendingCapitalization);
+    state.pendingCapitalization = false;
+    buffer.appendIsland(
+      createIsland("v7", code, {
+        capitalization: uppercase ? "upper" : initialCap ? "initial" : "none",
+        mode,
+      }),
+    );
+    void runInference();
+  }
+  function handleConvertLastTwoV7ToDictionary(): void {
+    if (rawOutlineMode || isEffectiveTelexMode() || !stenoModeEnabled) return;
+    const islands = state.islands;
+    if (islands.length < 2) return;
+    const prev = islands[islands.length - 2];
+    const last = islands[islands.length - 1];
+    if (
+      prev.type !== "v7" ||
+      last.type !== "v7" ||
+      prev.mode !== "compositional" ||
+      last.mode !== "compositional" ||
+      !SINGLE_V7_CODE_RE.test(prev.value) ||
+      !SINGLE_V7_CODE_RE.test(last.value)
+    ) {
+      return;
+    }
+    piecemealCursorIndex = null;
+    saveState();
+    const next = islands.slice(0, -2);
+    next.push(
+      createIsland("v7", `${prev.value}${last.value}`, {
+        mode: "dictionary",
+        capitalization: prev.capitalization,
+        spacing: prev.spacing,
+      }),
+    );
+    buffer.setIslands(next);
+    void runInference();
+  }
   return {
     key,
     configure,
@@ -1132,6 +1187,63 @@ export function createImeEngine(
       keyboardCapsLockActive = capsLock;
       return enqueue(() => handleChord(stroke));
     },
+    appendV7Code: (
+      code: string,
+      options: {
+        mode?: "compositional" | "dictionary";
+        capsLock?: boolean;
+        capitalize?: boolean;
+      } = {},
+    ) => {
+      keyboardCapsLockActive = Boolean(options.capsLock);
+      return enqueue(() =>
+        handleTouchV7Code(
+          code,
+          options.mode ?? "compositional",
+          Boolean(options.capitalize),
+        ),
+      );
+    },
+    convertLastTwoV7ToDictionary: () =>
+      enqueue(() => handleConvertLastTwoV7ToDictionary()),
+    setPiecemealCursor: (index: number | null) =>
+      enqueue(() => {
+        if (index === null) {
+          piecemealCursorIndex = null;
+          updateDisplay();
+          return;
+        }
+        const targets = findPiecemealSyllableTargets(state.islands);
+        if (index >= 0 && index < targets.length) {
+          piecemealCursorIndex = index;
+          updateDisplay();
+        }
+      }),
+    appendCapital: (text: string) =>
+      enqueue(() => {
+        if (!text || rawOutlineMode || isEffectiveTelexMode()) return;
+        saveState();
+        piecemealCursorIndex = null;
+        buffer.appendIsland(
+          createIsland("capital", text.toLocaleUpperCase("vi")),
+        );
+        return runInference();
+      }),
+    setPloverEnabled: (enabled: boolean) =>
+      enqueue(async () => {
+        if (strippedPlover.enabled !== enabled) {
+          await togglePloverMode();
+        }
+      }),
+    oneShotPlover: (stroke: string, capsLock = false) => {
+      keyboardCapsLockActive = capsLock;
+      return enqueue(() => handlePloverStroke(stroke, { oneShot: true }));
+    },
+    setPendingCapitalization: (pending: boolean) =>
+      enqueue(() => {
+        state.pendingCapitalization = pending;
+        updateDisplay();
+      }),
     select: (index: number) =>
       enqueue(() => {
         selectCandidate(index);

@@ -23,7 +23,15 @@ interface Command {
   slot?: number;
   copy?: boolean;
   selected?: string | null;
-  index?: number;
+  index?: number | null;
+  stroke?: string;
+  capsLock?: boolean;
+  code?: string;
+  mode?: "compositional" | "dictionary";
+  capitalize?: boolean;
+  text?: string;
+  enabled?: boolean;
+  pending?: boolean;
 }
 export function createSandboxProtocol() {
   let engine: ReturnType<typeof createImeEngine> | undefined;
@@ -121,6 +129,51 @@ export function createSandboxProtocol() {
         break;
       case "select":
         track(engine.select(command.index!));
+        break;
+      case "chord":
+        if (typeof command.stroke === "string") {
+          track(engine.chord(command.stroke, Boolean(command.capsLock)));
+        }
+        break;
+      case "v7Code":
+        if (typeof command.code === "string") {
+          track(
+            engine.appendV7Code(command.code, {
+              mode:
+                command.mode === "dictionary" ? "dictionary" : "compositional",
+              capsLock: Boolean(command.capsLock),
+              capitalize: Boolean(command.capitalize),
+            }),
+          );
+        }
+        break;
+      case "convertLastTwoToDictionary":
+        track(engine.convertLastTwoV7ToDictionary());
+        break;
+      case "piecemealSelect":
+        track(
+          engine.setPiecemealCursor(
+            typeof command.index === "number" ? command.index : null,
+          ),
+        );
+        break;
+      case "capital":
+        if (typeof command.text === "string") {
+          track(engine.appendCapital(command.text));
+        }
+        break;
+      case "setPloverEnabled":
+        track(engine.setPloverEnabled(Boolean(command.enabled)));
+        break;
+      case "oneShotPlover":
+        if (typeof command.stroke === "string") {
+          track(
+            engine.oneShotPlover(command.stroke, Boolean(command.capsLock)),
+          );
+        }
+        break;
+      case "setPendingCapitalization":
+        track(engine.setPendingCapitalization(Boolean(command.pending)));
         break;
       case "clear":
         engine.clear(command.context.epoch);

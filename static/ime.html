@@ -33,7 +33,15 @@
         const ploverPaused =
           typeof bridge.isPloverPaused === "function" &&
           bridge.isPloverPaused();
+        const hwConnected =
+          typeof bridge.isHardwareKeyboardConnected === "function" &&
+          bridge.isHardwareKeyboardConnected();
+        const touchUi =
+          typeof bridge.isTouchUiVisible === "function" &&
+          bridge.isTouchUiVisible();
         document.body.classList.add("stripped-display");
+        document.body.classList.toggle("hw-keyboard-connected", hwConnected);
+        document.body.classList.toggle("touch-ui-active", touchUi);
         document.body.classList.toggle("android-raw-outline", rawOutline);
         document.body.classList.toggle(
           "android-normal-typing",
@@ -87,6 +95,15 @@
           </div>
 
           <button
+            id="ime-toggle-touch"
+            class="ime-tool-button ime-touch-toggle-button"
+            type="button"
+            aria-label="Toggle touchscreen keyboard"
+          >
+            <span>Touch</span>
+          </button>
+
+          <button
             id="ime-switch-keyboard"
             class="ime-tool-button ime-switch-button"
             type="button"
@@ -132,6 +149,11 @@
           style="display: none"
         ></div>
       </section>
+      <section
+        id="touch-keyboard"
+        aria-label="V7 touchscreen keyboard"
+        hidden
+      ></section>
     </main>
     <script src="script.js"></script>
   </body>

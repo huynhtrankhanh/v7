@@ -34,6 +34,20 @@ Android 9 and later use `requestShowSelf(SHOW_IMPLICIT)`. The Android 6–8
 fallback uses `showWindow(true)`. Both paths run only after the guarded
 keyboard-configuration transition.
 
+## Touch interface vs. external-keyboard companion
+
+`KeyboardVisibilityController` also tracks whether a usable physical keyboard
+is currently attached (`keyboard != KEYBOARD_NOKEYS` and
+`hardKeyboardHidden != HARDKEYBOARDHIDDEN_YES`):
+
+- When **no hardware keyboard is connected**, V7 automatically shows its
+  multi-mode touchscreen keyboard surface (`touch-ui-active`).
+- When a **hardware keyboard connects**, V7 automatically switches back to the
+  compact companion strip (`touchUiWhileHardwareConnected` resets to `false`),
+  while displaying a **Touch** toggle button in the toolbar so the user can
+  switch back to the touchscreen interface whenever needed (and an **HW**
+  button in the touch bar to collapse back to companion mode).
+
 ## View recreation
 
 The platform can request a new input view as part of the configuration reset.
